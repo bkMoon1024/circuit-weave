@@ -4,6 +4,25 @@ import {buildMesh,camera,heights} from './mesh.mjs'
 import {effectsFor,endpoint} from './playback.mjs'
 const square=(x,y,size)=>[{x,y},{x:x+size,y},{x:x+size,y:y+size},{x,y:y+size}]
 const board={outline:square(0,0,20),layers:[{copper:.035,gap:1.53},{copper:.035,gap:0}],parts:[],vias:[],tracks:[],zones:[],cutouts:[square(5,5,4)]}
+test('surface mount passives follow the footprint instead of a radial body',()=>{
+ const part={id:'C1',kind:'capacitor',footprint:'C_0402_1005Metric',angle:0,at:{x:10,y:2},pins:[-.5,.5].map(x=>({width:.55,height:.62,offset:{x,y:0}}))}
+ const mesh=buildMesh({...board,parts:[part]})
+ let max=0
+ for(const t of mesh.triangles)for(const [x,y,z] of t.slice(0,3))if(z>.1){
+  max=Math.max(max,z)
+  assert.ok(Math.abs(x-10)<1.1&&Math.abs(y-2)<.6,'SMD body exceeds local pads')
+ }
+ assert.ok(max>.2&&max<1)
+})
+test('eight layers do not turn modest assemblies into unmarked black boxes',()=>{
+ const model={...board,layers:Array.from({length:8},()=>({gap:.19,copper:.035})),outline:square(0,0,110),cutouts:[],parts:Array.from({length:70},(_,i)=>({id:'D'+i,kind:'led',at:{x:8+i%10*9,y:8+Math.floor(i/10)*9},angle:0,pins:[-1,1].map(x=>({width:1.6,height:1.6,hole:.8,offset:{x,y:0}}))}))}
+ const result=buildMesh(model,{packed:true})
+ assert.equal(result.simplified,false)
+ assert.ok(result.vertices.length>0)
+ let height=0
+ for(let i=2;i<result.vertices.length;i+=6)height=Math.max(height,result.vertices[i])
+ assert.ok(height>7)
+})
 test('a four-layer board uses bounded geometry while retaining copper and component selection',()=>{
  const parts=Array.from({length:126},(_,i)=>({
    id:'R'+(i+1),kind:'resistor',value:1000,angle:0,at:{x:7+(i%14)*10,y:4+Math.floor(i/14)*6},

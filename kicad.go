@@ -182,6 +182,11 @@ func (d *Document) kicad(data []byte) error {
 	if e != nil {
 		return e
 	}
+	for _, note := range n.get("title_block").all("comment") {
+		if text := note.arg(2); text != "" && len(d.Project.Notes) < 9 {
+			d.Project.Notes = append(d.Project.Notes, text)
+		}
+	}
 	switch n.arg(0) {
 	case "kicad_pcb":
 		d.Format = "kicad_pcb"
@@ -222,6 +227,18 @@ func (d *Document) footprint(n *expr, nets map[string]string) (Part, error) {
 		}
 	}
 	for i, pad := range n.all("pad") {
+		if pad.arg(1) == "" && pad.get("net") == nil && pad.arg(2) == "smd" && pad.get("layers") != nil {
+			copper := false
+			for _, v := range pad.get("layers").children[1:] {
+				if strings.HasSuffix(v.v, ".Cu") {
+					copper = true
+				}
+			}
+			if !copper {
+				d.warn("锡膏和阻焊开口未作为电气焊盘导入")
+				continue
+			}
+		}
 		pos := pad.get("at").point()
 		if c.Bottom {
 			pos.X = -pos.X
@@ -391,6 +408,10 @@ func (d *Document) readBoard(n *expr) error {
 					case "F&B.Cu":
 						refs = append(refs, layers[0], layers[len(layers)-1])
 					default:
+						if strings.HasPrefix(v.v, "User.") {
+							d.warn("用户绘图层不参与铜区连接")
+							continue
+						}
 						refs = append(refs, v.v)
 					}
 				}
@@ -702,7 +723,10 @@ func (d *Document) readSchPage(root *expr, page *sheetPage) error {
 		case "no_connect":
 			g.nc = append(g.nc, n.get("at").point())
 		case "bus", "bus_entry":
-			return errors.New("bus mapping required")
+			if page == nil || !page.resolved {
+				return errors.New("有总线的图纸需在 ZIP 内放入配套的 KiCad .net 网表")
+			}
+			d.warn("已按独立网表解析总线成员，图纸显示为各网络端点")
 		}
 	}
 	if e := g.link(p); e != nil {

@@ -264,7 +264,7 @@ export class CircuitView{
       this.targets.push({id:part.id,type:'part',at:center,radius:Math.max(10,scale*4.4)})
       const light=emission(part,s.solution)
       if(light>0){c.save();c.globalAlpha=light;glow(c,center,Math.min(60,scale*4.7),'#ff6133');c.restore()}
-      if(s.labels&&scale>2&&(!this.mesh.simplified||scale>7||part.id===s.selected)){
+      if(s.labels&&scale>2&&(part.id===s.selected||p.parts.length<=40||scale>12||part.pins.length>8)){
         const at=offset(center,0,-Math.min(48,scale*4.4)-10)
         line(c,[offset(center,0,-3),offset(at,0,9)],'#a5c9cb9c')
         const width=10+part.id.length*7.5
@@ -319,7 +319,14 @@ export class CircuitView{
         for(let i=1;i<pts.length;i++)this.targets.push({type:'net',id:net,net,at:pts[i-1],b:pts[i],radius:4})
       }
       for(const w of explicit)connect(refs.get(w.from),refs.get(w.to),w.points,w.named)
-      for(let i=1;i<pins.length;i++)connect(pins[i-1],pins[i])
+      if(!explicit.length&&pins.length===3&&pins[0].at.y===pins[1].at.y){
+        const [a,b,branch]=pins
+        const y=this.world(a.at).y
+        const tap=this.world(branch.at)
+        connect(a,b)
+        connect(a,branch,[{x:tap.x,y}])
+        circle(c,this.project({x:tap.x,y}),2.3,net===s.net?gold:'#53baa9')
+      }else for(let i=1;i<pins.length;i++)connect(pins[i-1],pins[i],[],pins.length>6)
     }
     for(const part of this.pageParts){
       const at=this.project(part.sch)
@@ -347,7 +354,7 @@ export class CircuitView{
         const dy=part.pins.length>3?Math.max(...part.pins.map(pin=>Math.abs(pin.symbol.y)))+4.6:5.4
         const label=tall?offset(at,4.7*k,0):offset(at,0,-dy*k)
         text(c,label,part.id,active?gold:ink,Math.max(11,Math.min(16,k*2.25)),tall?'left':'center',true)
-        if(k>2)text(c,tall?offset(label,0,16):offset(at,0,dy*k),part.label,'#a1bcca',Math.min(13,Math.max(10,k*1.8)),tall?'left':'center')
+        if(k>2&&(this.pageParts.length<30||k>6))text(c,tall?offset(label,0,16):offset(at,0,dy*k),part.label,'#a1bcca',Math.min(13,Math.max(10,k*1.8)),tall?'left':'center')
       }
       this.targets.push({id:part.id,type:'part',at,radius:Math.max(8,Math.min(9*k,k*(part.pins.length>3?8:4.5)))})
     }

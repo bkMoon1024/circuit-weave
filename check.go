@@ -43,6 +43,9 @@ func canonical(p Project) map[string]string {
 	for _, part := range p.Parts {
 		for _, pin := range part.Pins {
 			ref := part.ID + "." + pin.Num
+			if pin.Mechanical && pin.Net == "" {
+				continue
+			}
 			if pin.Net == "" {
 				out[ref] = "open"
 				if pin.NC {

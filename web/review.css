@@ -80,6 +80,16 @@
 .cw-detail h2{font-size:16px;line-height:1.5;margin:7px 0}
 .cw-body section{border-top:1px solid var(--cw-edge);margin-top:19px;padding-top:16px}
 .cw-body h3{font-size:15px;margin-bottom:10px}
+.analysis-scroll{overflow:auto;max-height:52vh;margin:12px 0;overscroll-behavior:contain}
+.analysis-table{border-collapse:collapse;width:100%;font-size:14px;text-align:left;font-variant-numeric:tabular-nums}
+.analysis-table :is(th,td){padding:9px 11px;font-weight:400;text-align:left;border-bottom:1px solid #dae4eb;line-height:1.6;white-space:normal;min-width:85px;max-width:310px;overflow-wrap:anywhere;color:#223d52}
+.analysis-table thead th{position:sticky;top:0;background:#f0f5f8;font-size:13px;font-weight:600;white-space:nowrap}
+.analysis-table [data-level=error] td:last-child{color:#a33925;background:#fff4ed}
+.analysis-table [data-level=warn] td:first-of-type{color:#905813}
+.analysis-table tbody button,.analysis-table tbody a{color:#006c68;cursor:pointer;white-space:normal;font-size:14px;border:0;background:none;padding:0;text-align:left;text-decoration:underline;text-underline-offset:3px}
+.analysis-table tbody th{min-width:80px}
+.analysis-table tbody a{white-space:nowrap}
+.analysis-sheet p{font-size:14px;line-height:1.6;margin:8px 0;overflow-wrap:anywhere}
 .cw-body ol{padding-left:20px}
 .cw-body p,.cw-body li{font-size:14px;line-height:1.75;color:var(--cw-soft);margin:6px 0}
 .cw-body li::marker{color:var(--cw-teal);font-weight:bold}

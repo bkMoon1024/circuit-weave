@@ -234,7 +234,9 @@ export function drawPCB(v){
     if(s.holes!==false)disk(c,pt,via.hole*k/2,colors.hole)
     targets.push({type:'via',id:via.id,net:via.net,at:pt,radius:Math.max(via.width*k/2,6)})
   }
-  if(s.parts)paintMarks(c,p.silk,k,s,project)
+  const dense=p.tracks.length>450
+  const silkOptions=dense&&s.backSilk==null?{...s,backSilk:false}:s
+  if(s.parts)paintMarks(c,p.silk,k,silkOptions,project)
   const labels=[],occupied=[],traces=[]
   const pushBox=(pos,hx,hy)=>occupied.push({x:pos.x,y:pos.y,hx,hy})
   const overlaps=(q,hx,hy,o)=>Math.abs(q.x-o.x)<hx+o.hx+2&&Math.abs(q.y-o.y)<hy+o.hy+2
@@ -250,7 +252,7 @@ export function drawPCB(v){
       c.save();c.translate(center.x,center.y)
       c.scale(s.flip?-1:1,1);c.rotate((part.angle||0)*Math.PI/180);if(part.bottom)c.scale(-1,1)
       if(part.dnp)c.globalAlpha=.44
-      const bounds=drawFootprint(c,part,k,active,s)
+      const bounds=drawFootprint(c,part,k,active,silkOptions)
       if(active){
         const w=bounds.w*k,h=bounds.h*k
         c.setLineDash([4,4]);c.strokeStyle='#f2f2ee';c.lineWidth=1;c.strokeRect(-w/2-4,-h/2-4,w+8,h+8)
@@ -261,7 +263,7 @@ export function drawPCB(v){
       const x=(tall?bounds.h:bounds.w)*k/2,y=(tall?bounds.w:bounds.h)*k/2
       pushBox(center,x,y)
       if(s.labels&&k>1.45){
-        const size=Math.max(9,Math.min(23,1.34*k))
+        const size=dense?Math.max(9,Math.min(13,.64*k)):Math.max(9,Math.min(23,1.34*k))
         if(!bounds.reference)labels.push({center,x,y,tall,txt:part.id,col:active?colors.selected:part.bottom?colors.backSilk:colors.silk,size})
         if(s.values)labels.push({center,x,y,tall,txt:part.label,col:'#b7bdc3',size:Math.min(13,size)})
       }
@@ -287,7 +289,7 @@ export function drawPCB(v){
       const x=pad.hole*k,y=(pad.slot||pad.hole)*k
       c.fillStyle=colors.hole;c.beginPath();c.roundRect(-x/2,-y/2,x,y,Math.min(x,y)/2);c.fill();c.restore()
     }
-    if(s.padNumbers!==false&&Math.min(w,h)>12){
+    if(s.padNumbers!==false&&!pad.mechanical&&Math.min(w,h)>(dense?25:12)){
       const font=Math.min(13,Math.max(8,Math.min(w,h)*.49))
       mark(c,pt,pad.num,'#fff',font)
     }

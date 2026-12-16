@@ -32,7 +32,7 @@ func category(c Part) int {
 		return 1
 	case "resistor", "inductor", "capacitor":
 		return 2
-	case "npn", "timer", "and", "or", "xor", "not", "opamp", "buffer", "nand", "nor", "xnor", "mux", "dff", "tff":
+	case "npn", "timer", "and", "or", "xor", "not", "opamp", "buffer", "buffer16", "nand", "nor", "xnor", "mux", "dff", "tff":
 		return 3
 	case "led", "diode", "pin":
 		return 4

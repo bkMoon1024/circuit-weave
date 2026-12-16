@@ -14,6 +14,15 @@ func uid(s string) string {
 	h[8] = (h[8] & 63) | 0x80
 	return fmt.Sprintf("%x-%x-%x-%x-%x", h[:4], h[4:6], h[6:8], h[8:10], h[10:16])
 }
+func titleBlock(p Project) string {
+	var title strings.Builder
+	fmt.Fprintf(&title, "(title_block (title %q)", p.Title)
+	for i, note := range p.Notes[:min(9, len(p.Notes))] {
+		fmt.Fprintf(&title, " (comment %d %q)", i+1, note)
+	}
+	title.WriteByte(')')
+	return title.String()
+}
 func xy(pt Point) string { return fnum(pt.X) + " " + fnum(pt.Y) }
 func footprint(out *bytes.Buffer, c Part, net map[string]int, standalone bool) {
 	layer := "F"
@@ -110,7 +119,7 @@ func writeBoard(p Project) ([]byte, error) {
 	}
 	layers[0] = "F.Cu"
 	layers[len(layers)-1] = "B.Cu"
-	w("(kicad_pcb (version 20240108) (generator \"circuit_weave\")\n (general (thickness %s)) (paper \"A4\") (title_block (title %q))\n (layers\n", fnum(thick), p.Title)
+	w("(kicad_pcb (version 20240108) (generator \"circuit_weave\")\n (general (thickness %s)) (paper \"A4\") %s\n (layers\n", fnum(thick), titleBlock(p))
 	for i, l := range layers {
 		n := i
 		if i == len(layers)-1 {
@@ -265,7 +274,7 @@ func writeSch(p Project, lines []diagramLine) ([]byte, error) {
 	var out bytes.Buffer
 	w := func(f string, a ...any) { write(&out, f, a...) }
 	root := uid("root/" + p.Title)
-	w("(kicad_sch (version 20231120) (generator \"circuit_weave\") (uuid %q) (paper \"A4\") (title_block (title %q))\n (lib_symbols\n", root, p.Title)
+	w("(kicad_sch (version 20231120) (generator \"circuit_weave\") (uuid %q) (paper \"A4\") %s\n (lib_symbols\n", root, titleBlock(p))
 	for _, c := range p.Parts {
 		libSymbol(&out, c, false)
 	}

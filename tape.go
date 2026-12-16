@@ -16,6 +16,7 @@ type Tape struct {
 	Steps   []Step             `json:"steps"`
 }
 type Step struct {
+	Analysis *Analysis `json:"analysis,omitempty"`
 	Number   int       `json:"number"`
 	Revision int       `json:"revision"`
 	Hash     string    `json:"hash"`
@@ -205,6 +206,7 @@ func (t Tape) Prefix(i int) (Tape, error) {
 	o := Tape{Version: t.Version, States: map[string]Project{}, Steps: slices.Clone(t.Steps[:i+1])}
 	for n := range o.Steps {
 		s := &o.Steps[n]
+		s.Analysis = s.Analysis.Clone()
 		if _, ok := o.States[s.Hash]; !ok {
 			o.States[s.Hash] = t.States[s.Hash].Clone()
 		}

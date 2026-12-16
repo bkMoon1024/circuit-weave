@@ -96,6 +96,32 @@ function component(mesh,c,z,side,sw,lit,quality,selected){
   const raise=(q,h)=>at(q,z+h*side)
   const plug=(h,r=.26)=>pts.forEach(q=>tube(raise(q,-.5),raise(q,h),r,solder,8))
   const span=Math.max(...c.pins.map(p=>Math.abs(p.offset.y)))
+  const surface=c.pins.filter(p=>!p.mechanical)
+  if(surface.length&&surface.every(p=>!p.hole)){
+    const rx=Math.max(...surface.map(p=>Math.abs(p.offset.x)+p.width*.5)),ry=Math.max(...surface.map(p=>Math.abs(p.offset.y)+p.height*.5))
+    if(surface.length===2&&['resistor','capacitor','diode','inductor','led'].includes(c.kind)){
+      const a=surface[0].offset,b=surface[1].offset
+      const l=Math.max(.15,Math.hypot(a.x-b.x,a.y-b.y)),w=Math.max(.2,Math.min(l*.75,2*Math.min(rx,ry)*.91))
+      const h=Math.max(.2,Math.min(1.45,w*.72))
+      const tint={resistor:'#232a32',capacitor:'#ce9f6f',inductor:'#433932',led:'#e2edb4',diode:'#33383e'}[c.kind]
+      const rotation=Math.atan2(b.y-a.y,b.x-a.x)*180/pi
+      const shell=selected?'#1ae6c5':tint
+      box(place((a.x+b.x)/2,(a.y+b.y)/2,h/2+.07),l,w,h,c.angle+rotation,shell)
+      for(const pin of surface)box(place(pin.offset.x,pin.offset.y,h/2+.065),l*.19,w*1.03,h*1.01,c.angle+rotation,solder)
+      return
+    }
+    if(c.kind!=='buffer16'){
+      const usb=/USB[_-]?C/i.test(c.footprint)
+      const ic=/QFN|SON|LGA|BGA|SOT/i.test(c.footprint)
+      const w=usb?8.8:Math.min(22,Math.max(.6,rx*(ic?1.8:2)))
+      const d=usb?6.4:Math.min(28,Math.max(.6,ry*(ic?1.8:2)))
+      const h=usb?3.1:ic?1.16:c.kind==='header'?2.1:surface.length===1?1.05:.82
+      cube(0,0,h/2+.06,w,d,h,selected?'#1ae6c5':usb?'#a5bac6':c.kind==='header'?'#d2d5c7':plastic)
+      if(usb){cube(0,-d/2-.03,h/2,w-.75,.2,h-.71,'#222a30');cube(0,-d/2-.15,h/2,w-2,.3,.36,'#645442')}
+      if(ic){disk(-w*.3,-d*.3,h+.07,Math.min(.25,w/12),.05,'#bec6cd');cube(0,0,h+.08,w*.49,.09,.035,'#6b7480')}
+      return
+    }
+  }
   if((c.kind==='resistor'||c.kind==='inductor'||c.kind==='diode')&&pts.length===2){
     const a=pts[0],b=pts[1],length=Math.hypot(b.x-a.x,b.y-a.y)
     const level=Math.min(1.6,length/3)
@@ -113,6 +139,18 @@ function component(mesh,c,z,side,sw,lit,quality,selected){
       ;[colors[+digits[0]],colors[+digits[2]],colors[n]||'#dfb557','#efc175'].forEach((col,i)=>stripe([.22,.33,.44,.70][i],.055,r+.025,col))
     }else if(c.kind==='diode')stripe(.68,.07,r+.02,'#eee4db')
     else for(let i=0;i<7;i++)stripe(.185+i*.09,.05,r+.12,'#bd6937')
+  }else if(c.kind==='buffer16'){
+    cube(0,0,1.16,16.5,16.5,1.9,selected?'#218b8e':'#1a2029')
+    cube(0,0,2.12,15.9,15.9,.26,selected?'#31b1a7':'#30353d')
+    for(const pin of c.pins){
+      const {x,y}=pin.offset
+      const dx=Math.abs(x)>Math.abs(y)?Math.sign(x):0,dy=dx?0:Math.sign(y)
+      cube(x-dx*.98,y-dy*.98,.91,dx?2.18:.51,dx?.51:2.18,.28,solder)
+      cube(x,y,.5,.55,.55,.84,'#b6c0c2')
+      cube(x,y,.16,dx?1.3:.58,dx?.58:1.3,.16,'#e1e3dd')
+    }
+    disk(-6.55,6.55,2.26,.62,.05,'#bec6cb')
+    for(const y of [-1.7,1.7])cube(0,y,2.28,8.1,.12,.03,'#737b87')
   }else if(c.kind==='led'){
     plug(2.2)
     const red=lit?'#ed3520':'#8e3036'
@@ -158,8 +196,8 @@ function generateMesh(p,opt,dense){
   const count=p.tracks.length+p.parts.length+p.vias.length
   const pads=p.parts.map(landings)
   const workload=pads.reduce((total,arr)=>total+arr.reduce((m,pin)=>m+(pin.hole?n:1),0),count)
-  const simplified=dense||workload>850||p.parts.length>120
-  const quality=dense?5:simplified?8:24
+  const simplified=dense||workload>(opt.packed?2800:850)||p.parts.length>120
+  const quality=dense?5:simplified?8:workload>800?12:24
   const selected=opt.selected
   const body=opt.transparent?false:opt.body!==false
   const drills=[]
@@ -169,7 +207,7 @@ function generateMesh(p,opt,dense){
     for(let j=0;j<steps;j++)poly.push({x:pt.x+Math.cos(TAU*j/steps)*r,y:pt.y+Math.sin(TAU*j/steps)*r})
     drills.push(poly)
   }
-  if(!dense&&body&&count<420&&workload<900){
+  if(!dense&&body&&count<420&&(workload<900||opt.packed&&workload<1800&&!opt.explode)){
     for(const [index,c] of p.parts.entries())for(const pin of pads[index])if(pin.hole>0)bore(endpoint(c,pin),pin.hole/2)
     for(const v of p.vias)if(v.start===0&&v.end===n-1)bore(v.at,v.hole/2)
   }
@@ -207,7 +245,7 @@ function generateMesh(p,opt,dense){
     if(!visible(i))continue
     const z=zs[i],outer=i===0||i===n-1
     if(body){
-      if(opt.explode>0)plane(p.outline,z-.06,.28,outer?'#09634f':'#345667')
+      if(opt.explode>0)plane(p.outline,z-.06,.28,outer?'#09634f':i%2?'#2c5263':'#244653')
       else if(i===0)plane(p.outline,-.08,-zs.at(-1)-.16,'#09634f')
     }
     if(opt.explode>0||!body||i===0)for(const ring of [p.outline,...p.cutouts||[]])for(let k=0;k<ring.length;k++)line(ring[k],ring[(k+1)%ring.length],.12,z,.07,outer?'#6bc1a6':'#7191a8')

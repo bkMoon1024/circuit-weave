@@ -27,6 +27,9 @@ func writeEasy(p Project, board bool, lines []diagramLine) ([]byte, error) {
 	}
 	head := map[string]any{"docType": typ, "editorVersion": "6.5.46", "newgId": true, "title": p.Title, "x": 0, "y": 0, "c_para": map[string]string{}}
 	doc := map[string]any{"head": head, "canvas": canvas}
+	if len(p.Notes) > 0 {
+		head["cwNotices"] = p.Notes
+	}
 	shapes := []string{}
 	counter := 0
 	id := func() string { counter++; return fmt.Sprintf("gge%d", counter) }

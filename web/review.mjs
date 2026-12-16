@@ -4,6 +4,18 @@ import {copperColor,boardStyles} from './pcb.mjs'
 
 export function escapeHTML(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 const esc=escapeHTML
+export function reportTable(report,interactive=false){
+ const heading=report.columns.map(label=>`<th scope="col">${esc(label)}</th>`).join('')
+ const rows=report.rows.map(r=>{
+  let ref=esc(r.ref)
+  if(r.url&&/^https:\/\//i.test(r.url))ref=`<a href="${esc(r.url)}" target="_blank" rel="noreferrer noopener">${ref}</a>`
+  else if(interactive)ref=`<button data-locate="${ref}">${ref}</button>`
+  return `<tr data-level="${esc(r.status)}"><th scope="row">${ref}</th>${r.cells.map(cell=>`<td>${esc(cell)}</td>`).join('')}</tr>`
+ }).join('')
+ return `<div class="analysis-sheet"><p>${esc(report.summary)}</p>
+ ${rows?`<div class="analysis-scroll"><table class="analysis-table"><thead><tr>${heading}</tr></thead><tbody>${rows}</tbody></table></div>`:''}
+ ${(report.notes||[]).map(s=>`<p>${esc(s)}</p>`).join('')}</div>`
+}
 export function sheetPicker(project,sheet){
  const names=[...new Set(project.parts.map(c=>c.sheet||'/'))]
  if(names.length<2)return ''
@@ -158,7 +170,7 @@ export function review(host,cases,options={}){
   const reading=sample!=null&&solution?.wave?.[sample]?readSample(solution,sample):solution
   const selected=picked?.id||cmd.id||cmd.part?.id
   const net=picked?.net||(!picked&&cmd.net)||''
-  view.update(p,{mode,sheet,selected,net,hidden,explode:spread,solution:reading,stimulus:measurement?.stimulus,report,labels:true,parts:showSilk,grid:!pure&&grid,air:!pure})
+  view.update(p,{mode,sheet,selected:pure&&!picked?null:selected,net,hidden,explode:spread,solution:reading,stimulus:measurement?.stimulus,report,labels:!(pure&&mode==='3d'),parts:showSilk,grid:!pure&&grid,air:!pure})
   for(const b of all('[data-mode]'))b.setAttribute('aria-pressed',String(b.dataset.mode===mode))
   $('.cw-flag').innerHTML='<i></i>'+({sch:'原理图',pcb:'PCB', '3d':'3D 模型'})[mode]+'  /  '+p.parts.length+' 个器件'
   $('.cw-caption').textContent=mode==='3d'?'拖动旋转 · 滚轮缩放':'拖动画布 · 选择器件或网络'
@@ -179,6 +191,7 @@ export function review(host,cases,options={}){
   if(solution)panel+=`<section><h3>仿真读数</h3>${readout(solution)}${solution.wave?.length?'<button data-action="csv">导出波形 CSV</button>':''}</section>`
   if(report)panel+=`<section><h3>设计检查</h3><div class="cw-facts"><p>网络 <b>${report.nets}</b></p><p>过孔 <b>${report.vias}</b></p><p>未布通 <b>${report.unrouted}</b></p><p>错误 <b>${report.errors}</b></p></div>
    ${report.issues.slice(0,6).map(i=>`<p class="cw-alert">${esc(i.object)} · ${esc(i.message)}</p>`).join('')}</section>`
+  if(step.analysis)panel+=`<section><h3>${esc(step.analysis.title)}</h3>${reportTable(step.analysis)}</section>`
   const plan=taskProgress(tape.steps,step.number)
   if(plan){
     const labels={ok:'已执行',failed:'未通过',pending:'待执行',rejected:'被拒绝',cancelled:'未执行'}

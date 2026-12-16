@@ -19,6 +19,11 @@ type Family struct {
 }
 
 func Library() []Family {
+	var bus []string
+	for i := 1; i <= 16; i++ {
+		bus = append(bus, fmt.Sprint("A", i), fmt.Sprint("Y", i))
+	}
+	bus = append(bus, "VCC", "GND")
 	return []Family{
 		{"source", "V", "直流电源", "Terminal-2", 5, []string{"+", "−"}, "dc"},
 		{"resistor", "R", "电阻", "Axial-7.62", 330, []string{"1", "2"}, "ohmic"},
@@ -34,6 +39,7 @@ func Library() []Family {
 		{"xor", "U", "异或门", "DIP-4", 0, []string{"A", "B", "Y", "GND"}, "xor"},
 		{"not", "U", "反相器", "SIP-3", 0, []string{"A", "Y", "GND"}, "not"},
 		{"buffer", "U", "同相缓冲器", "SIP-3", 0, []string{"A", "Y", "GND"}, "buffer"},
+		{"buffer16", "U", "16 路逻辑缓冲器", "QFP-34", 0, bus, "buffer16"},
 		{"nand", "U", "与非门", "DIP-4", 0, []string{"A", "B", "Y", "GND"}, "nand"},
 		{"nor", "U", "或非门", "DIP-4", 0, []string{"A", "B", "Y", "GND"}, "nor"},
 		{"xnor", "U", "同或门", "DIP-4", 0, []string{"A", "B", "Y", "GND"}, "xnor"},
@@ -96,7 +102,16 @@ func ValueLabel(kind string, v float64) string {
 
 var valueRE = regexp.MustCompile(`(?i)^\s*([-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[-+]?\d+)?)\s*(meg|[gkmunpµμ]?)(?:Ω|ohms?|F|H|V|Hz|R)?\s*$`)
 
+var embeddedValue = regexp.MustCompile(`^([-+]?[0-9]+)([RrKkMmunpµμ])([0-9]+)(?:Ω|F|H)?$`)
+
 func ParseValue(label string) (float64, bool) {
+	if m := embeddedValue.FindStringSubmatch(strings.TrimSpace(label)); m != nil {
+		suffix := m[2]
+		if suffix == "R" || suffix == "r" {
+			suffix = ""
+		}
+		label = m[1] + "." + m[3] + suffix
+	}
 	m := valueRE.FindStringSubmatch(label)
 	if m == nil {
 		return 0, false
@@ -158,6 +173,24 @@ func Make(kind, id string, at Point) Part {
 		for i := range p.Pins {
 			p.Pins[i].Offset = Point{float64(i-2) * 2.54, 0}
 		}
+	}
+	if kind == "buffer16" {
+		for i := range p.Pins {
+			pin := &p.Pins[i]
+			pin.Hole = 0
+			pin.Width = .8
+			pin.Height = 1.5
+			pin.Shape = "rect"
+			if i < 32 {
+				pin.Offset = Point{float64((i%8)*2 - 7), 10}.Rotate((i / 8) * 90)
+				pin.Angle = ((i / 8) % 2) * 90
+				pin.Symbol = Point{float64((i%2)*2-1) * 10.16, float64(i/2)*5.08 - 38.1}.Round()
+			} else {
+				pin.Offset = Point{8.9, 10}.Rotate((i - 32) * 180)
+				pin.Symbol = Point{float64((i%2)*2-1) * 10.16, 43.18}
+			}
+		}
+		p.Label = "BUF16"
 	}
 	return p
 }

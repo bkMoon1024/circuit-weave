@@ -19,6 +19,7 @@ type Stop struct {
 	Edge  string  `json:"edge"`
 }
 type Reading struct {
+	V float64 `json:"v,omitempty"`
 	I float64 `json:"i"`
 	P float64 `json:"p"`
 }
@@ -354,6 +355,17 @@ func (s *solver) stamp(d *device, t, dt float64) {
 		}
 		s.drive(p[2], lo, out, 5)
 		return
+	case "buffer16":
+		ref := p[33]
+		supply := max(0., x[p[32]]-x[ref])
+		for i := range 16 {
+			rail := ref
+			if x[p[2*i]]-x[ref] > supply*.5 {
+				rail = p[32]
+			}
+			s.branch(p[2*i+1], rail, 1/.05, 0)
+		}
+		return
 	case "and", "or", "xor", "not", "buffer", "nand", "nor", "xnor", "mux", "tff", "dff":
 		ref := p[len(p)-1]
 		a := x[p[0]]-x[ref] > 2.5
@@ -561,7 +573,7 @@ func Simulate(p Project, in Stimulus) (Solution, error) {
 				out.Channels[name] = append(out.Channels[name], s.x[s.index[name]])
 			}
 			for _, d := range s.parts {
-				if len(d.pins) != 2 || d.part.Kind == "header" {
+				if len(d.pins) != 2 && d.part.Kind != "buffer16" {
 					continue
 				}
 				v, e := s.measure(d)
@@ -584,7 +596,7 @@ func Simulate(p Project, in Stimulus) (Solution, error) {
 		out.Volts[k] = s.x[i]
 	}
 	for _, d := range s.parts {
-		if len(d.pins) != 2 {
+		if len(d.pins) != 2 && d.part.Kind != "buffer16" {
 			continue
 		}
 		reading, e := s.measure(d)
@@ -597,6 +609,26 @@ func Simulate(p Project, in Stimulus) (Solution, error) {
 	return out, nil
 }
 func (s *solver) measure(d device) (Reading, error) {
+	if d.part.Kind == "buffer16" {
+		p := d.pins
+		v := s.x[p[32]] - s.x[p[33]]
+		amps, watts := 0., 0.
+		for i := range 16 {
+			rail := p[33]
+			if s.x[p[2*i]]-s.x[rail] > max(v, 0.)*.5 {
+				rail = p[32]
+			}
+			drop := s.x[rail] - s.x[p[2*i+1]]
+			if rail == p[32] {
+				amps += drop / .05
+			}
+			watts += drop * drop / .05
+		}
+		if !finite(amps) || !finite(watts) || math.Abs(amps) > 1e3 {
+			return Reading{}, errors.New("缓冲器输出超过仿真范围")
+		}
+		return Reading{I: amps, P: watts, V: v}, nil
+	}
 	dv := s.x[d.pins[0]] - s.x[d.pins[1]]
 	amp := dv*d.slope + d.offset
 	if !finite(amp) || !finite(amp*dv) || math.Abs(amp) > 1e3 {
@@ -605,7 +637,7 @@ func (s *solver) measure(d device) (Reading, error) {
 	if math.Abs(amp) < 1e-10 {
 		amp = 0
 	}
-	return Reading{amp, amp * dv}, nil
+	return Reading{I: amp, P: amp * dv, V: dv}, nil
 }
 func DefaultStimulus(p Project) Stimulus {
 	o := Stimulus{Switches: map[string]bool{}, Knobs: map[string]float64{}}

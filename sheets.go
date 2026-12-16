@@ -14,6 +14,7 @@ type sheetPort struct {
 	name, net string
 }
 type sheetPage struct {
+	resolved             bool
 	id                   int
 	instance, name       string
 	doc                  Document
@@ -70,7 +71,7 @@ func sheetFile(parent string, sheet *expr) (string, error) {
 	return name, nil
 }
 
-func readSheets(files map[string]*expr) (Document, error) {
+func readSheets(files map[string]*expr, companion *expr) (Document, error) {
 	referenced := map[string]bool{}
 	for _, file := range keys(files) {
 		for _, sheet := range files[file].all("sheet") {
@@ -98,7 +99,7 @@ func readSheets(files map[string]*expr) (Document, error) {
 	}
 	title := strings.TrimSuffix(path.Base(root), path.Ext(root))
 	result := Document{Project: New(title), Format: "kicad_sch", Warnings: []string{}}
-	if len(files) == 1 {
+	if len(files) == 1 && companion == nil {
 		if e := result.readSch(files[root]); e != nil {
 			return Document{}, e
 		}
@@ -124,6 +125,7 @@ func readSheets(files map[string]*expr) (Document, error) {
 		defer delete(busy, file)
 		page := &sheetPage{id: len(pages) + 1, instance: instance, name: name, global: map[string]bool{}, hierarchical: map[string]bool{}, alias: map[string]string{}, doc: Document{Project: New(title)}}
 		pages = append(pages, page)
+		page.resolved = companion != nil
 		node := files[file]
 		for _, sheet := range node.all("sheet") {
 			for _, pin := range sheet.all("pin") {
@@ -179,6 +181,11 @@ func readSheets(files map[string]*expr) (Document, error) {
 	}
 	if e := result.combineSheets(pages, links); e != nil {
 		return Document{}, e
+	}
+	if companion != nil {
+		if e := result.applyNetlist(root, companion); e != nil {
+			return Document{}, e
+		}
 	}
 	result.warn(fmt.Sprintf("已展开 %d 个图页实例。层次端口和全局标签已合并，导出为平面图纸。", len(pages)))
 	return result, result.Project.Validate()

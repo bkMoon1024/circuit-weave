@@ -79,6 +79,7 @@ func readZip(b []byte) (Document, error) {
 	}
 	var files []Document
 	sheets := map[string]*expr{}
+	var companion *expr
 	seen := map[string]bool{}
 	size := 0
 	var ignored []string
@@ -100,7 +101,7 @@ func readZip(b []byte) (Document, error) {
 		}
 		size += int(f.UncompressedSize64)
 		switch strings.ToLower(path.Ext(name)) {
-		case ".json", ".kicad_pcb", ".kicad_sch":
+		case ".json", ".kicad_pcb", ".kicad_sch", ".net":
 		default:
 			ignored = append(ignored, name)
 			continue
@@ -113,6 +114,16 @@ func readZip(b []byte) (Document, error) {
 		h.Close()
 		if e != nil || bytes.HasPrefix(data, []byte("PK")) || len(data) > maxInput {
 			return Document{}, errors.New("invalid or nested design file")
+		}
+		if strings.EqualFold(path.Ext(name), ".net") {
+			if companion != nil {
+				return Document{}, errors.New("请仅保留与根图纸配套的一份网表")
+			}
+			companion, e = parseS(data)
+			if e != nil || companion.arg(0) != "export" || companion.get("nets") == nil {
+				return Document{}, errors.New("KiCad 网表无效")
+			}
+			continue
 		}
 		if strings.EqualFold(path.Ext(name), ".kicad_sch") {
 			root, e := parseKiCad(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")))
@@ -131,8 +142,11 @@ func readZip(b []byte) (Document, error) {
 		}
 		files = append(files, d)
 	}
+	if companion != nil && len(sheets) == 0 {
+		return Document{}, errors.New("网表需要配套原理图")
+	}
 	if len(sheets) > 0 {
-		d, err := readSheets(sheets)
+		d, err := readSheets(sheets, companion)
 		if err != nil {
 			return Document{}, err
 		}
@@ -169,6 +183,10 @@ func Merge(a, b Document) (Document, error) {
 		c := &p.Parts[i]
 		sc := b.Project.Part(c.ID)
 		if sc == nil {
+			if !slices.ContainsFunc(c.Pins, func(p Pin) bool { return !p.Mechanical || p.Net != "" }) {
+				c.Sheet = "PCB"
+				continue
+			}
 			return Document{}, errors.New("missing symbol")
 		}
 		c.Sch = sc.Sch
@@ -177,6 +195,9 @@ func Merge(a, b Document) (Document, error) {
 		c.Units = sc.Clone().Units
 		c.Sheet = sc.Sheet
 		for j := range c.Pins {
+			if c.Pins[j].Mechanical {
+				continue
+			}
 			q := sc.Pin(c.Pins[j].Num)
 			if q == nil {
 				return Document{}, errors.New("missing pin map")

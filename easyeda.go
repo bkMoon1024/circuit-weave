@@ -63,9 +63,10 @@ func layerIndex(s string, n int) int {
 
 type easySource struct {
 	Head struct {
-		Type    any    `json:"docType"`
-		Version string `json:"editorVersion"`
-		Title   string `json:"title"`
+		Type    any      `json:"docType"`
+		Version string   `json:"editorVersion"`
+		Title   string   `json:"title"`
+		Notices []string `json:"cwNotices"`
 	} `json:"head"`
 	Type   any      `json:"docType"`
 	Shape  []string `json:"shape"`
@@ -137,6 +138,7 @@ func (d *Document) easy(b []byte) error {
 }
 func (d *Document) readEasy(j easySource, board bool) error {
 	p := &d.Project
+	p.Notes = append(p.Notes, j.Head.Notices...)
 	if j.Head.Title != "" {
 		p.Title = j.Head.Title
 	}
