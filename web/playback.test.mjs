@@ -34,6 +34,18 @@ test('drawing an existing net follows its symbol endpoints and does not project 
 })
 
 const tape={states:{a:{parts:[{id:'R1',at:{x:1,y:1}}]},b:{parts:[]}},steps:Array.from({length:51},(_,i)=>({number:i,hash:i===10?'b':'a',command:{op:'move',id:'R1',at:{x:i,y:i}}}))}
+test('cursor follows the visible side, track layer and via span without filtering the diagram',()=>{
+ const element={id:'R6',bottom:true,at:{x:1,y:1},sch:{x:3,y:4},pins:[]}
+ const board={layers:[{},{},{},{}],parts:[element],vias:[{id:'V2',start:1,end:3,at:{x:6,y:7}}],tracks:[{id:'T1',layer:2,points:[{x:1,y:1},{x:4,y:4}]}]}
+ const events=[{op:'start'},{op:'place',id:'R6'},{op:'track',id:'T1'},{op:'via',id:'V2'}]
+ const t={states:{s:board,initial:{...board,parts:[]}},steps:events.map((command,number)=>({command,number,hash:number?'s':'initial'}))}
+ assert.equal(effectsFor(t,1)[0].layer,3)
+ assert.deepEqual(effectsFor(t,1,false,new Set([3])),[])
+ assert.deepEqual(effectsFor(t,1,true,new Set([3]))[0].points,[element.sch])
+ assert.deepEqual(effectsFor(t,2,false,new Set([2])),[])
+ assert.equal(effectsFor(t,3,false,new Set([1,3]))[0].layer,2)
+ assert.deepEqual(effectsFor(t,3,false,new Set([1,2,3])),[])
+})
 test('next never waits, resolving earlier work cannot rewind',async()=>{
  const seen=[],starts=[],pending=[]
  const p=new Playback({length:51,load:n=>new Promise(ok=>pending.push({n,ok})),show:n=>seen.push(n),animate:n=>{starts.push(n);return new Promise(()=>{})},clear:()=>{}})

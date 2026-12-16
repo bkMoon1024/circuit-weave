@@ -14,7 +14,7 @@ go run ./cmd/weave -example led -export kicad_pcb -out led.kicad_pcb
 go run ./cmd/weave -in led.kicad_pcb -export easyeda_pcb -out led.json
 ```
 
-Open `gallery.html` in a browser. It is self-contained and starts on the final result. Pick any row to jump directly to its completed state. Next plays a single action. Rapid clicks prepare independent animations without waiting for the previous one. Replay and navigation never run a model or modify a project.
+Open `gallery.html` in a browser. It is self-contained and starts on the final result. Pick any row to jump directly to its completed state. Next plays a single action. Rapid clicks prepare independent animations without waiting for the previous one. The copper selector isolates a single layer. Toggle layer names to combine layers, or restore all copper. The 2D and 3D views hide geometry on deselected faces, retain pads that pass through visible layers, and limit the displayed via barrel to the selected span. Replay and navigation never run a model or modify a project.
 
 ## Embed the core
 
@@ -29,7 +29,7 @@ input := weave.Stimulus{Switches: map[string]bool{"SW1": true}}
 return history.Record("student", "Close SW1", weave.Command{Op: "simulate"}, &input)
 ```
 
-Use `Apply` for transactional edits, `Check` for board checks, `Compare` for endpoint partitions, `MatchBOM` for material reconciliation and `Simulate` for measurements. Coordinates are millimetres and component parameters use SI units. Component IDs and pin numbers form references such as `R1.2`. Pin nets describe the intended circuit. Copper connectivity is checked independently.
+Use `ValidateStimulus` to preflight a model, its input channels and sample budget without computing measurements. It does not guarantee convergence. Use `Apply` for transactional edits, `Check` for board checks, `Compare` for endpoint partitions, `MatchBOM` for material reconciliation and `Simulate` for measurements. Coordinates are millimetres and component parameters use SI units. Component IDs and pin numbers form references such as `R1.2`. Pin nets describe the intended circuit. Copper connectivity is checked independently.
 
 `web.Files` contains browser ES modules. Serve it under a same-origin URL. Import `CircuitView` from `view.mjs` for an interactive canvas and `review` from `review.mjs` with `review.css` for a full player. Call `destroy()` when unmounting. `web.Gallery` produces a standalone HTML export. The library does not collect student identities, call model providers or require a cloud account.
 
@@ -53,7 +53,7 @@ After loading `wasm_exec.js`, import `start` from `web/wasm.mjs` and call `const
 - `Optimize(project, preferVias)` tests candidate layouts and routes and rejects candidates that fail the implemented design checks. It handles small designs up to 80 components and 128 nets with further geometry limits. `refill` recomputes a teaching approximation of zone copper with keepouts and clearance. Board edits invalidate affected fills.
 - A transient `Stimulus` may select up to four voltage channels including the primary probe. Use `channels` for the additional network names. `web/review.mjs` exports `readSample` and `waveCSV`. Measurements respect an optional rising or falling threshold. D and T flip-flops start low and use rising clock edges with active-high reset.
 - `Thermal(project, stimulus, conditions)` estimates mean and peak dissipation from DC or a sampled transient. Specify ratings in W and V, ambient and limits in °C, and an effective assembly thermal resistance in °C/W. Linear derating uses ambient temperature. Missing thermal resistance leaves temperature unset. Ideal energy storage, LED light output, driver switching, board airflow and neighboring thermal paths need separate models. Check `Unmodeled` before interpreting the results.
-- `Step.Analysis` can hold a read-only table of findings from an application. `reportTable` renders it in the browser. It is carried by snapshots of the step history and does not change the design hash.
+- `Step.Analysis` can hold a read-only table of findings from an application. `reportTable` renders it in the browser. The first column is the reference. Each finding supplies the remaining cells. Use an empty array for a report with no findings. `Tape.Verify` checks report shape, probe data, time ordering and sample alignment. The report stays in the step history and does not change the design hash.
 - The Wasm adapter also exposes `reconstruct`, `optimize`, `pack` and `instantiate`. See [the integration test](web/wasm.test.mjs) for request examples. Playback uses saved states and can show recorded task lists without executing any tool.
 
 ## Compatibility and limits

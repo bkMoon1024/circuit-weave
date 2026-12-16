@@ -50,6 +50,37 @@ func (t Tape) Head() Project { p, _ := t.At(len(t.Steps) - 1); return p }
 func (c Command) validTasks() bool {
 	return len(c.Tasks) == 0 || c.Op == "reply" && len(c.Tasks) <= 256 && !slices.ContainsFunc(c.Tasks, func(title string) bool { return len(title) > 2048 || title == "" })
 }
+func (s *Solution) validRecording() bool {
+	if s == nil {
+		return true
+	}
+	if _, ok := s.Volts[s.Probe]; !ok || s.Probe == "" || s.Current == nil || s.Power == nil || len(s.Wave) > 1001 {
+		return false
+	}
+	for _, group := range []map[string]float64{s.Volts, s.Current, s.Power} {
+		for _, value := range group {
+			if !finite(value) {
+				return false
+			}
+		}
+	}
+	for i, v := range s.Wave {
+		if !finite(v.T) || !finite(v.V) || v.T < 0 || i > 0 && v.T <= s.Wave[i-1].T {
+			return false
+		}
+	}
+	for _, samples := range s.Traces {
+		if len(samples) != len(s.Wave) || slices.ContainsFunc(samples, func(r Reading) bool { return !finite(r.I) || !finite(r.P) || !finite(r.V) }) {
+			return false
+		}
+	}
+	for _, values := range s.Channels {
+		if len(values) != len(s.Wave) || slices.ContainsFunc(values, func(v float64) bool { return !finite(v) }) {
+			return false
+		}
+	}
+	return true
+}
 func (t Tape) Verify() error {
 	if t.Version != Version || len(t.Steps) == 0 || len(t.States) == 0 {
 		return errors.New("invalid tape header")
@@ -60,6 +91,12 @@ func (t Tape) Verify() error {
 		}
 	}
 	for i, s := range t.Steps {
+		if !s.Solution.validRecording() {
+			return fmt.Errorf("step %d: invalid measurement", i)
+		}
+		if !s.Analysis.valid() {
+			return fmt.Errorf("step %d: invalid analysis table", i)
+		}
 		if !s.Command.validTasks() {
 			return fmt.Errorf("step %d: invalid plan", i)
 		}

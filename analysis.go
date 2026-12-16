@@ -1,6 +1,9 @@
 package weave
 
-import "slices"
+import (
+	"slices"
+	"strings"
+)
 
 // Analysis is a read-only measurement or review attached to a particular step.
 type Analysis struct {
@@ -16,6 +19,21 @@ type Finding struct {
 	Status string   `json:"status"`
 	Cells  []string `json:"cells"`
 	URL    string   `json:"url,omitempty"`
+}
+
+func (a *Analysis) valid() bool {
+	if a == nil {
+		return true
+	}
+	if strings.TrimSpace(a.Kind) == "" || strings.TrimSpace(a.Title) == "" || len(a.Columns) < 2 || len(a.Columns) > 128 || a.Rows == nil {
+		return false
+	}
+	for _, row := range a.Rows {
+		if len(row.Cells) != len(a.Columns)-1 {
+			return false
+		}
+	}
+	return true
 }
 
 func (a *Analysis) Clone() *Analysis {

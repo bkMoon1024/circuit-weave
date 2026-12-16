@@ -199,7 +199,7 @@ function generateMesh(p,opt,dense){
   const simplified=dense||workload>(opt.packed?2800:850)||p.parts.length>120
   const quality=dense?5:simplified?8:workload>800?12:24
   const selected=opt.selected
-  const body=opt.transparent?false:opt.body!==false
+  const body=!opt.transparent&&opt.body!==false&&(opt.explode>0||p.layers.every((_,i)=>visible(i)))
   const drills=[]
   const bore=(pt,r)=>{
     const poly=[]
@@ -270,11 +270,14 @@ function generateMesh(p,opt,dense){
     }
   }
   if(opt.vias!==false)for(const v of p.vias){
-    if(!zs.some((_,i)=>i>=v.start&&i<=v.end&&visible(i)))continue
-    tube(at(v.at,zs[v.end]-.12),at(v.at,zs[v.start]+.12),v.width/2,brass,quality,v.width/2,v.hole/2)
+    let first=v.start,last=v.end
+    while(first<=last&&!visible(first))first++
+    if(first>last)continue
+    while(last>first&&!visible(last))last--
+    tube(at(v.at,zs[last]-.12),at(v.at,zs[first]+.12),v.width/2,brass,quality,v.width/2,v.hole/2)
   }
   if(opt.parts!==false)for(const c of p.parts){
-    if(c.dnp)continue
+    if(c.dnp||!visible(c.bottom?n-1:0))continue
     const side=c.bottom?-1:1
     const z=c.bottom?zs.at(-1):0
     if(!simplified&&c.pins.length&&c.pins.length<180)component(mesh,c,z,side,opt.stimulus?.switches?.[c.id],emission(c,opt.solution),quality,c.id===selected)

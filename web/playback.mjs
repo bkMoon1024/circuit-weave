@@ -145,7 +145,11 @@ export function endpoint(part,pin,sch=false) {
   const d=rotate(v,sch?part.schAngle:part.angle)
   return {x:center.x+d.x,y:center.y+d.y}
 }
-export function effectsFor(tape,n,sch=false) {
+export function effectsFor(tape,n,sch=false,hidden) {
+  const paths=motionPaths(tape,n,sch,hidden)
+  return sch||!hidden?.size?paths:paths.filter(effect=>!hidden.has(effect.layer))
+}
+function motionPaths(tape,n,sch,hidden) {
   const {project:p,step}=frame(tape,n)
   const old=n?frame(tape,n-1).project:p
   const c=step.command,id=c.id||c.part?.id
@@ -162,7 +166,18 @@ export function effectsFor(tape,n,sch=false) {
     const pin=part?.pins?.find(a=>a.num===num.join('.'))
     return pin?endpoint(part,pin,sch):pos(part)||part?.points?.[0]
   }
-  const line=(k,path,layer=0)=>({id:k,points:path.filter(Boolean),layer})
+  const line=(k,path,layer)=>{
+    if(!sch&&layer==null&&k){
+      const key=k.split('.')[0]
+      const obj=find(p,key)||find(old,key)
+      if(obj?.bottom)layer=(p.layers?.length||1)-1
+      else if(obj?.start!=null){
+        layer=obj.start
+        while(layer<obj.end&&hidden?.has(layer))layer++
+      }else layer=obj?.layer
+    }
+    return {id:k,points:path.filter(Boolean),layer:layer??0}
+  }
   const before=find(old,id),after=find(p,id)
   if(c.op==='wire'&&(c.named||!sch))return [line(c.from,[point(c.from)]),line(c.to,[point(c.to)])]
   if(c.op==='connect'||c.op==='wire')return [line(c.from,[point(c.from),...(sch?c.points||[]:[]),point(c.to)])]

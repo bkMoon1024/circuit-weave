@@ -1,7 +1,15 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {readSample,waveChart,readout} from './review.mjs'
+import {readSample,waveChart,readout,reportTable} from './review.mjs'
 import {emission} from './playback.mjs'
+test('a saved report needs a rectangular table and keeps all values as text',()=>{
+ const report={kind:'bom',title:'BOM',summary:'Done',columns:['Ref','Change'],rows:[{ref:'R1',status:'changed',cells:['<330>']}]}
+ assert.match(reportTable(report),/&lt;330&gt;/)
+ assert.match(reportTable({...report,rows:[]}),/Done/)
+ for(const bad of [{columns:null},{columns:[]},{rows:null},{rows:[null]},{rows:[{ref:'R1',cells:[]}]},{notes:'invalid'},{rows:[{ref:'R1',cells:[null]}]}]){
+  assert.throws(()=>reportTable({...report,...bad}),/报告/)
+ }
+})
 test('only LEDs emit light and current controls brightness',()=>{
  const sol={current:{C1:.002,D1:.009,D2:.003,D3:-.002}}
  assert.equal(emission({id:'C1',kind:'capacitor'},sol),0)

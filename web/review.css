@@ -115,6 +115,7 @@
 .cw-footnote{padding:4px 14px;background:#1b384e;color:#bed1df;font-size:12px;gap:20px;min-height:26px;overflow:hidden}
 .cw-footnote span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .cw-layers button i{border-radius:0;width:11px;height:11px}
+.cw-layers select[data-isolate]{flex:none;width:auto;max-width:min(160px,44vw);min-height:28px;border:1px solid var(--cw-edge);background:#fff;font:inherit;color:var(--cw-soft);padding:2px 5px}
 .cw-review .cw-exit{display:none}
 .cw-review.hide-index .cw-index,.cw-review.hide-right .cw-right{display:none}
 .cw-review.hide-index .cw-work{--index-size:0px}

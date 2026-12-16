@@ -258,7 +258,7 @@ export class CircuitView{
     }
     if(this.mesh.simplified)text(c,{x:14,y:this.h-38},'简化封装预览',slate,12,'left')
     if(s.parts!==false)for(const part of p.parts){
-      if(part.dnp||part.at.x>s.clipX)continue
+      if(part.dnp||s.hidden.has(part.bottom?zs.length-1:0)||part.at.x>s.clipX)continue
       const sign=part.bottom?-1:1,base=part.bottom?zs.at(-1):0
       const center=this.project(part.at,base+sign*({led:5,source:4,capacitor:5,switch:3.4}[part.kind]||2))
       this.targets.push({id:part.id,type:'part',at:center,radius:Math.max(10,scale*4.4)})
@@ -397,7 +397,7 @@ export class CircuitView{
     c.restore()
   }
   animate(tape,n,signal){
-    const step=tape.steps[n],effects=effectsFor(tape,n,this.sch)
+    const step=tape.steps[n],effects=effectsFor(tape,n,this.sch,this.state.hidden)
     const final=tape.states[step.hash],before=tape.states[tape.steps[n-1]?.hash]
     const moving=['move','place','rotate','remove','layout','flip'].includes(step.command.op)
     if(moving)for(const effect of effects){

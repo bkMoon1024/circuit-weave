@@ -64,3 +64,36 @@ func TestSimulationLimits(t *testing.T) {
 		t.Fatal(e)
 	}
 }
+
+func TestMeasurementReadinessMatchesSolver(t *testing.T) {
+	p := Example("bank")
+	in := DefaultStimulus(p)
+	hash := p.Hash()
+	for _, test := range []struct {
+		input Stimulus
+		ready bool
+	}{
+		{in, true},
+		{Stimulus{Duration: .01}, true},
+		{Stimulus{Channels: []string{"LED1", "LED2", "LED3", "LED4"}, Probe: "LED5", Duration: .01}, false},
+		{Stimulus{Duration: .05, Samples: 1000}, false},
+		{Stimulus{Samples: 10}, false},
+		{Stimulus{Switches: map[string]bool{"R1": true}}, false},
+	} {
+		err := ValidateStimulus(p, test.input)
+		s, actual := Simulate(p, test.input)
+		if (err == nil) != test.ready || (actual == nil) != test.ready || err != nil && err.Error() != actual.Error() {
+			t.Errorf("%+v readiness %v solver %v", test, err, actual)
+		}
+		if test.input.Duration > 0 && test.ready && len(s.Wave) != 121 {
+			t.Fatal("wrong default sample count", len(s.Wave))
+		}
+	}
+	if hash != p.Hash() {
+		t.Fatal("readiness mutated project")
+	}
+	p.Part("R1").Model = ""
+	if ValidateStimulus(p, in) == nil {
+		t.Fatal("missing model")
+	}
+}

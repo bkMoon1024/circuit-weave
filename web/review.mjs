@@ -4,7 +4,15 @@ import {copperColor,boardStyles} from './pcb.mjs'
 
 export function escapeHTML(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 const esc=escapeHTML
+export function validReport(a){
+ const strings=v=>Array.isArray(v)&&v.every(s=>typeof s==='string')
+ return !!a&&typeof a.kind==='string'&&!!a.kind.trim()&&typeof a.title==='string'&&!!a.title.trim()&&
+  strings(a.columns)&&a.columns.length>=2&&a.columns.length<=128&&Array.isArray(a.rows)&&
+  a.rows.every(r=>r&&typeof r.ref==='string'&&strings(r.cells)&&r.cells.length===a.columns.length-1)&&
+  (a.notes==null||strings(a.notes))
+}
 export function reportTable(report,interactive=false){
+ if(!validReport(report))throw new Error('步骤报告的表格数据不完整')
  const heading=report.columns.map(label=>`<th scope="col">${esc(label)}</th>`).join('')
  const rows=report.rows.map(r=>{
   let ref=esc(r.ref)
@@ -15,6 +23,19 @@ export function reportTable(report,interactive=false){
  return `<div class="analysis-sheet"><p>${esc(report.summary)}</p>
  ${rows?`<div class="analysis-scroll"><table class="analysis-table"><thead><tr>${heading}</tr></thead><tbody>${rows}</tbody></table></div>`:''}
  ${(report.notes||[]).map(s=>`<p>${esc(s)}</p>`).join('')}</div>`
+}
+export function layerPicker(layers,hidden){
+ const visible=layers.map((_,i)=>i).filter(i=>!hidden.has(i))
+ const mixed=visible.length!==1&&visible.length!==layers.length
+ const choice=mixed?'<option value="mixed" disabled selected>'+(visible.length?'已选 '+visible.length+' 层':'已隐藏全部')+'</option>':''
+ return '<select data-isolate aria-label="单层或全部铜层" title="单独查看一层，或恢复全部铜层">'+choice+'<option value="">全部铜层</option>'+
+  layers.map((layer,i)=>'<option value="'+i+'"'+(visible.length===1&&visible[0]===i?' selected':'')+'>仅 '+esc(layer.name)+'</option>').join('')+'</select>'
+}
+export function isolatedLayers(layers,value){
+ if(value==='')return new Set()
+ const n=Number(value)
+ if(!Number.isInteger(n)||n<0||n>=layers.length)throw new RangeError('铜层不存在')
+ return new Set(layers.map((_,i)=>i).filter(i=>i!==n))
 }
 export function sheetPicker(project,sheet){
  const names=[...new Set(project.parts.map(c=>c.sheet||'/'))]
@@ -177,7 +198,7 @@ export function review(host,cases,options={}){
   $('.cw-scale').textContent=net||'v'+step.revision
   $('.cw-readings').textContent=reading?readingLabel(reading):step.text
   $('.cw-layers').innerHTML=mode==='sch'?sheetPicker(p,sheet)+'<span>网络连接</span><span>点击端点追踪网络</span>':
-   p.layers.map((l,i)=>`<button data-layer="${i}" aria-pressed="${!hidden.has(i)}"><i style="background:${/^#[\da-f]{6}$/i.test(l.color)?copperColor(p.layers,i):'#668899'}"></i>${esc(l.name)}</button>`).join('')+
+   layerPicker(p.layers,hidden)+p.layers.map((l,i)=>`<button data-layer="${i}" aria-pressed="${!hidden.has(i)}"><i style="background:${/^#[\da-f]{6}$/i.test(l.color)?copperColor(p.layers,i):'#668899'}"></i>${esc(l.name)}</button>`).join('')+
    (mode==='pcb'?`<button data-option="silk" aria-pressed="${showSilk}"><i style="background:${boardStyles.silk}"></i>丝印</button><button data-option="grid" aria-pressed="${grid}">网格</button>`:'')+
    (mode==='3d'?`<label>分层 <input aria-label="层间距" type="range" min="0" max="10" step=".5" value="${spread}"></label>`:'')
   const status=step.status==='ok'
@@ -234,7 +255,7 @@ export function review(host,cases,options={}){
       }
       return v
     },
-    show:(n,v)=>{state=v;picked=null;sample=null;$('.cw-screen').style.visibility='';paint()},
+    show:(n,v)=>{if(view.p&&v.project.layers.length!==view.p.layers.length)hidden.clear();state=v;picked=null;sample=null;$('.cw-screen').style.visibility='';paint()},
     clear:()=>{reader?.cancel();view.clear()},select:showSelection,
     animate:async(n,signal)=>{
       const pair=reader?(await reader.load(n)).tape:tape
@@ -263,7 +284,7 @@ export function review(host,cases,options={}){
     host.classList.toggle('is-focus',d.action==='focus')
     $('.cw-screen').focus({preventScroll:true});paint()
   }
-  if(d.layer!=null){const i=Number(d.layer);if(hidden.has(i))hidden.delete(i);else hidden.add(i);paint()}
+  if(d.layer!=null){const i=Number(d.layer);if(hidden.has(i))hidden.delete(i);else hidden.add(i);view.clear();paint()}
   if(d.net!=null){picked={...picked,net:d.net};paint()}
   if(d.action==='csv'&&state?.measurement?.solution?.wave?.length)download('trace-'+state.measurement.number+'.csv',waveCSV(state.measurement.solution),'text/csv')
   if(d.action)({next:()=>player.next(),back:()=>player.back(),replay:()=>player.replay(),save:()=>options.save?options.save():download(lesson.key+'-steps.json',JSON.stringify(tape)),in:()=>view.zoom(1.2),out:()=>view.zoom(1/1.2),fit:()=>view.fit()})[d.action]?.()
@@ -278,7 +299,11 @@ export function review(host,cases,options={}){
   }
  })
  listen($('.cw-layers'),'input',e=>{if(state&&e.target.type==='range'){spread=e.target.valueAsNumber;view.update(state.project,{explode:spread})}})
- listen($('.cw-layers'),'change',e=>{if(state&&e.target.hasAttribute('data-sheet')){sheet=e.target.value;picked=null;view.clear();view.fit();paint()}})
+ listen($('.cw-layers'),'change',e=>{
+   if(!state)return
+   if(e.target.hasAttribute('data-isolate')){hidden=isolatedLayers(state.project.layers,e.target.value);view.clear();paint()}
+   if(e.target.hasAttribute('data-sheet')){sheet=e.target.value;picked=null;view.clear();view.fit();paint()}
+ })
  listen(host,'keydown',e=>{
   if(e.target.matches('input,select,textarea')||e.altKey||e.ctrlKey||e.metaKey)return
   if(e.key==='Escape'&&host.classList.contains('is-focus')){host.classList.remove('is-focus');paint();return}

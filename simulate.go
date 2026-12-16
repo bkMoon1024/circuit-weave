@@ -66,7 +66,17 @@ type solver struct {
 	inputs   Stimulus
 }
 
+// ValidateStimulus checks device models, channels and sample limits without
+// integrating the circuit. It cannot predict numerical convergence.
+func ValidateStimulus(p Project, in Stimulus) error {
+	_, err := prepare(p, in)
+	return err
+}
+
 func prepare(p Project, in Stimulus) (*solver, error) {
+	if in.Duration > 0 && in.Samples == 0 {
+		in.Samples = 121
+	}
 	if e := p.Validate(); e != nil {
 		return nil, e
 	}
@@ -171,6 +181,24 @@ func prepare(p Project, in Stimulus) (*solver, error) {
 			return nil, errors.New("存在未连接的参考地")
 		}
 		s.parts = append(s.parts, d)
+	}
+	if s.inputs.Probe == "" {
+		s.inputs.Probe = s.names[1]
+		for _, key := range []string{"OUT", "LED"} {
+			if _, ok := s.index[key]; ok {
+				s.inputs.Probe = key
+				break
+			}
+		}
+	}
+	if in.Samples*len(s.parts) > 24000 {
+		return nil, errors.New("波形通道过多，请减少采样点")
+	}
+	if in.Samples > 0 && len(in.Channels) == 4 && !slices.Contains(in.Channels, s.inputs.Probe) {
+		return nil, errors.New("含主探针最多共四个测量通道")
+	}
+	if in.Samples > 1 && in.Duration <= 0 {
+		return nil, errors.New("波形需要正的仿真时长")
 	}
 	// A capacitor wired across a constant source starts at the imposed DC voltage.
 	for i := range s.parts {
@@ -506,42 +534,22 @@ func (s *solver) tick(t, dt float64) error {
 // Simulate solves a teaching model with backward Euler integration. Models use
 // fixed diode drops, finite on-resistance and thresholded logic.
 func Simulate(p Project, in Stimulus) (Solution, error) {
-	if in.Duration > 0 && in.Samples == 0 {
-		in.Samples = 121
-	}
 	s, e := prepare(p, in)
 	if e != nil {
 		return Solution{}, e
 	}
+	in = s.inputs
 	probe := in.Probe
-	if probe == "" {
-		probe = s.names[1]
-		for _, key := range []string{"OUT", "LED"} {
-			if _, ok := s.index[key]; ok {
-				probe = key
-				break
-			}
-		}
-	}
 	out := Solution{Volts: map[string]float64{}, Current: map[string]float64{}, Power: map[string]float64{}, Reference: s.names[0], Probe: probe, Model: "teaching-v1", Wave: []Sample{}}
 	samples := in.Samples
 	if samples > 0 {
-		if samples*len(s.parts) > 24000 {
-			return Solution{}, errors.New("波形通道过多，请减少采样点")
-		}
 		out.Traces = map[string][]Reading{}
 		if len(in.Channels) > 0 {
 			out.Channels = map[string][]float64{}
 			for _, name := range in.Channels {
 				out.Channels[name] = make([]float64, 0, samples)
 			}
-			if len(out.Channels) == 4 && out.Channels[probe] == nil {
-				return Solution{}, errors.New("含主探针最多共四个测量通道")
-			}
 		}
-	}
-	if samples > 1 && in.Duration <= 0 {
-		return Solution{}, errors.New("波形需要正的仿真时长")
 	}
 	dt := 0.
 	sub := 1

@@ -4,6 +4,26 @@ import {buildMesh,camera,heights} from './mesh.mjs'
 import {effectsFor,endpoint} from './playback.mjs'
 const square=(x,y,size)=>[{x,y},{x:x+size,y},{x:x+size,y:y+size},{x,y:y+size}]
 const board={outline:square(0,0,20),layers:[{copper:.035,gap:1.53},{copper:.035,gap:0}],parts:[],vias:[],tracks:[],zones:[],cutouts:[square(5,5,4)]}
+test('isolating inner copper hides both assemblies and trims the plated hole span',()=>{
+ const layers=Array.from({length:8},()=>({gap:.19,copper:.035,color:'#876add'}))
+ const component={id:'R1',kind:'resistor',footprint:'0402',angle:0,at:{x:4,y:6},pins:[-.5,.5].map(x=>({width:.5,height:.55,offset:{x,y:0}}))}
+ const design={...board,layers,parts:[component,{...component,id:'R2',bottom:true}],vias:[{at:{x:6,y:8},width:.7,hole:.35,start:0,end:7}],tracks:[{layer:3,width:.22,net:'SIG',id:'T1',points:[{x:1,y:1},{x:10,y:1}]}]}
+ const state=JSON.stringify(design)
+ const hideExcept=(...show)=>new Set(layers.map((_,i)=>i).filter(i=>!show.includes(i)))
+ for(const explode of [0,3]){
+   const mesh=buildMesh(design,{hidden:hideExcept(3),explode})
+   assert.ok(mesh.triangles.length>0)
+   for(const face of mesh.triangles)for(const point of face.slice(0,3)){
+     const offset=point[2]-mesh.zs[3]
+     assert.ok(offset>=-.35&&offset<=.13,'geometry on a hidden layer: '+offset)
+   }
+   const mix=buildMesh(design,{hidden:hideExcept(1,4),explode})
+   assert.ok(mix.triangles.some(t=>Math.abs(t[0][2]-mix.zs[1])<.08))
+   assert.ok(mix.triangles.some(t=>Math.abs(t[0][2]-mix.zs[4])<.08))
+   assert.equal(buildMesh(design,{hidden:hideExcept(),explode}).triangles.length,0)
+ }
+ assert.equal(JSON.stringify(design),state)
+})
 test('surface mount passives follow the footprint instead of a radial body',()=>{
  const part={id:'C1',kind:'capacitor',footprint:'C_0402_1005Metric',angle:0,at:{x:10,y:2},pins:[-.5,.5].map(x=>({width:.55,height:.62,offset:{x,y:0}}))}
  const mesh=buildMesh({...board,parts:[part]})

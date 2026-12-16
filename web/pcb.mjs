@@ -181,6 +181,7 @@ export function drawPCB(v){
     }
   }
   const isVisible=i=>!s.hidden.has(i)
+  const anyCopper=p.layers.some((_,i)=>isVisible(i))
   const order=p.layers.map((_,i)=>i).reverse().filter(i=>i!==s.active);order.push(s.active)
   const {nets,refs}=v.netPoints(false)
   const onLayer=pin=>pin.part.bottom?p.layers.length-1:0
@@ -223,7 +224,7 @@ export function drawPCB(v){
     }
     c.globalAlpha=1
   }
-  if(s.air){
+  if(s.air&&anyCopper){
     const open=new Set(s.report?.issues?.filter(i=>i.code==='unrouted').map(i=>refs.get(i.object)?.pin.net))
     for(const [name,pins] of nets)if(open.has(name)||(!s.report&&!routed.has(name)))strokePath(c,pins.map(d=>d.at),.85,colors.air)
   }
@@ -235,7 +236,7 @@ export function drawPCB(v){
     targets.push({type:'via',id:via.id,net:via.net,at:pt,radius:Math.max(via.width*k/2,6)})
   }
   const dense=p.tracks.length>450
-  const silkOptions=dense&&s.backSilk==null?{...s,backSilk:false}:s
+  const silkOptions={...s,frontSilk:isVisible(0)&&s.frontSilk!==false,backSilk:isVisible(p.layers.length-1)&&(s.backSilk??(!dense||!isVisible(0)))}
   if(s.parts)paintMarks(c,p.silk,k,silkOptions,project)
   const labels=[],occupied=[],traces=[]
   const pushBox=(pos,hx,hy)=>occupied.push({x:pos.x,y:pos.y,hx,hy})
@@ -247,7 +248,7 @@ export function drawPCB(v){
   }
   for(const part of p.parts){
     const center=project(part.at),active=part.id===s.selected
-    const facing=part.bottom?s.backSilk!==false:s.frontSilk!==false
+    const facing=part.bottom?silkOptions.backSilk:silkOptions.frontSilk
     if(s.parts&&facing){
       c.save();c.translate(center.x,center.y)
       c.scale(s.flip?-1:1,1);c.rotate((part.angle||0)*Math.PI/180);if(part.bottom)c.scale(-1,1)
@@ -269,7 +270,7 @@ export function drawPCB(v){
       }
     }
   }
-  if(s.pads!==false)for(const pin of refs.values()){
+  if(anyCopper&&s.pads!==false)for(const pin of refs.values()){
     const pad=pin.pin,i=onLayer(pin)
     if(!pad.hole&&!isVisible(i))continue
     const pt=pin.at,accent=pad.net===s.net&&s.net
