@@ -121,6 +121,7 @@ func (p *Project) edit(c Command) error {
 	case "place":
 		part := c.Part
 		part.Pins = slices.Clone(part.Pins)
+		part.Silk = cloneMarks(part.Silk)
 		if part.ID == "" {
 			f, ok := FamilyOf(part.Kind)
 			if !ok {

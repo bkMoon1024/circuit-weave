@@ -21,6 +21,7 @@ func Lessons() []Lesson {
 		{"rc", "电容需要多久充满", "RC 瞬态", "观察阶跃响应，验证一个时间常数时的电压。", []string{"读取 R1 和 C1 的参数并计算时间常数。", "测量 1 ms 时 OUT 电压。", "把电容增大一倍，比较相同时间的电压。"}, "OUT"},
 		{"divider", "分压器的中点电压", "直流测量", "从电阻比预测输出，验证负载对中点电压的影响。", []string{"记录 5 V 输入下的输出。", "将 R2 改为 2 kΩ。", "计算分压比并与 OUT 测量值核对。"}, "OUT"},
 		{"logic", "两只开关的异或逻辑", "数字电路", "组合两个输入，按真值表核对输出。", []string{"观察两只开关都断开时的灯。", "分别闭合其中一只。", "同时闭合，再对比与门和或门行为。"}, "OUT"},
+		{"bank", "八路输入状态指示板", "多通道 PCB", "沿顶层信号线和底层地线检查八路独立开关，比较各支路电流。", []string{"从 SW3 的第二脚沿顶层追踪到 R3 和 D3。", "只显示底层，检查八个阴极和输入端的回路。", "组合不同的开关，核对电源总电流与各支路电流之和。"}, "LED3"},
 		{"timer", "NE555 闪烁节拍", "定时器与波形", "测量充放电时间，比较 RC 参数对振荡频率的影响。", []string{"追踪 2、6 脚共用的定时节点。", "在 OUT 波形上测量相邻上升沿的间隔。", "增大 R2，比较周期和占空比。"}, "OUT"},
 	}
 }
@@ -60,6 +61,26 @@ func Example(key string) Project {
 			add("resistor", "R2", 1000, 50, 21, 90, "OUT GND")
 		}
 		add("pin", "TP1", 0, 38, 22, 0, "OUT")
+	case "bank":
+		p.Outline = []Point{{0, 2}, {2, 0}, {84, 0}, {86, 2}, {86, 52}, {84, 54}, {2, 54}, {0, 52}}
+		for _, center := range []Point{{4, 4}, {82, 4}, {82, 50}, {4, 50}} {
+			var hole []Point
+			for angle := 0; angle < 360; angle += 15 {
+				hole = append(hole, center.Add(Point{1.6, 0}.Rotate(angle)))
+			}
+			p.Cutouts = append(p.Cutouts, hole)
+		}
+		add("source", "V1", 5, 7, 28, 90, "VCC GND")
+		add("capacitor", "C1", 100e-9, 8.5, 13, 90, "VCC GND")
+		for i := 1; i <= 8; i++ {
+			x := 17 + float64(i-1)*8.5
+			ch := fmt.Sprint(i)
+			add("switch", "SW"+ch, 0, x, 40, -90, "VCC IN"+ch)
+			add("resistor", "R"+ch, 330, x, 23, -90, "IN"+ch+" LED"+ch)
+			add("led", "D"+ch, 2, x, 9, -90, "LED"+ch+" GND")
+			add("pin", "TP"+ch, 0, x+2.75, 31, 0, "IN"+ch)
+		}
+		p.Rules.Width = .42
 	case "logic":
 		p.Outline = Rect(0, 0, 80, 46)
 		add("source", "V1", 5, 8, 23, 90, "VCC GND")
@@ -88,6 +109,13 @@ func Example(key string) Project {
 	}
 	if e := route(&p, "", 0); e != nil {
 		p.Notes = append(p.Notes, e.Error())
+	}
+	if key == "bank" || key == "led" || key == "layers" || key == "divider" || key == "rc" {
+		for i := range p.Tracks {
+			if p.Tracks[i].Net == "GND" {
+				p.Tracks[i].Layer = len(p.Layers) - 1
+			}
+		}
 	}
 	if key == "layers" {
 		p, _ = Apply(p, Command{Op: "unroute", Net: "SW"})

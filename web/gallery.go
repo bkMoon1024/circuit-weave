@@ -10,7 +10,7 @@ import (
 	"strings"
 )
 
-//go:embed playback.mjs view.mjs mesh.mjs review.mjs review.css
+//go:embed playback.mjs view.mjs mesh.mjs pcb.mjs review.mjs review.css
 var Files embed.FS
 
 type Case struct {
@@ -50,7 +50,7 @@ func Gallery(cases []Case) ([]byte, error) {
 	}
 	b.Write(css)
 	b.WriteString(`</style><div id="review"></div><script type="module">` + "\n")
-	for _, mod := range []string{"playback.mjs", "mesh.mjs", "view.mjs", "review.mjs"} {
+	for _, mod := range []string{"playback.mjs", "mesh.mjs", "pcb.mjs", "view.mjs", "review.mjs"} {
 		src, e := Files.ReadFile(mod)
 		if e != nil {
 			return nil, e
@@ -64,6 +64,6 @@ func Gallery(cases []Case) ([]byte, error) {
 	}
 	b.WriteString(`review(document.getElementById('review'),`)
 	b.Write(data)
-	b.WriteString(`, {mode:"3d"});</script></html>`)
+	b.WriteString(`, {mode:"pcb"});</script></html>`)
 	return []byte(b.String()), nil
 }

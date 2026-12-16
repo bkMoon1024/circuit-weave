@@ -5,10 +5,25 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 )
 
+type Trigger struct {
+	Edge  string  `json:"edge"`
+	Level float64 `json:"level"`
+}
+type Stop struct {
+	Index int     `json:"index"`
+	Time  float64 `json:"time"`
+	Edge  string  `json:"edge"`
+}
+type Reading struct {
+	I float64 `json:"i"`
+	P float64 `json:"p"`
+}
 type Stimulus struct {
+	Trigger  *Trigger           `json:"trigger,omitempty"`
 	Switches map[string]bool    `json:"switches,omitempty"`
 	Knobs    map[string]float64 `json:"knobs,omitempty"`
 	Probe    string             `json:"probe,omitempty"`
@@ -21,13 +36,15 @@ type Sample struct {
 	V float64 `json:"v"`
 }
 type Solution struct {
-	Volts     map[string]float64 `json:"volts"`
-	Current   map[string]float64 `json:"current"`
-	Power     map[string]float64 `json:"power"`
-	Wave      []Sample           `json:"wave"`
-	Probe     string             `json:"probe"`
-	Reference string             `json:"reference"`
-	Model     string             `json:"model"`
+	Traces    map[string][]Reading `json:"traces,omitempty"`
+	Stop      *Stop                `json:"stop,omitempty"`
+	Volts     map[string]float64   `json:"volts"`
+	Current   map[string]float64   `json:"current"`
+	Power     map[string]float64   `json:"power"`
+	Wave      []Sample             `json:"wave"`
+	Probe     string               `json:"probe"`
+	Reference string               `json:"reference"`
+	Model     string               `json:"model"`
 }
 type device struct {
 	part          Part
@@ -51,6 +68,12 @@ func prepare(p Project, in Stimulus) (*solver, error) {
 	}
 	if len(p.Parts) > 256 || in.Samples < 0 || in.Samples > 1001 || !finite(in.Duration) || in.Duration < 0 || in.Duration > 3600 || in.Duration > 0 && in.Duration < 1e-10 {
 		return nil, errors.New("仿真参数超出范围")
+	}
+	if in.Duration > 0 && in.Samples == 1 || in.Trigger != nil && (in.Duration == 0 || !finite(in.Trigger.Level) || !slices.Contains([]string{"rising", "falling"}, in.Trigger.Edge)) {
+		return nil, errors.New("触发条件需要瞬态采样和有效的边沿")
+	}
+	if in.Physical && slices.ContainsFunc(p.Zones, func(z Zone) bool { return !z.Keepout }) {
+		return nil, errors.New("未复核的铺铜不能用于实际连通性仿真")
 	}
 	if in.Physical && Check(p).Errors != 0 {
 		return nil, errors.New("PCB 存在断路或设计违规，请先检查实际连接")
@@ -81,7 +104,9 @@ func prepare(p Project, in Stimulus) (*solver, error) {
 	if ground == "" {
 		for _, c := range p.Parts {
 			if (c.Kind == "source" || c.Kind == "clock" || c.Kind == "sine") && len(c.Pins) == 2 {
-				ground = c.Pins[1].Net
+				if neg := c.Pin("2"); neg != nil {
+					ground = neg.Net
+				}
 				break
 			}
 		}
@@ -114,16 +139,41 @@ func prepare(p Project, in Stimulus) (*solver, error) {
 			return nil, fmt.Errorf("%s 需要正值参数", c.ID)
 		}
 		d := device{part: c}
-		for _, pin := range c.Pins {
+		for k := range c.Pins {
+			pin := c.Pin(strconv.Itoa(k + 1))
+			if pin == nil {
+				return nil, fmt.Errorf("%s 缺少引脚 %d 的模型映射", c.ID, k+1)
+			}
 			if pin.Net == "" && c.Kind != "header" {
 				return nil, fmt.Errorf("%s.%s 未连接", c.ID, pin.Num)
 			}
 			d.pins = append(d.pins, s.index[pin.Net])
 		}
+		if slices.Contains([]string{"source", "clock", "sine"}, c.Kind) && d.pins[0] == d.pins[1] {
+			return nil, fmt.Errorf("%s 电源两端短接", c.ID)
+		}
 		if c.Kind == "ground" && d.pins[0] != 0 {
 			return nil, errors.New("存在未连接的参考地")
 		}
 		s.parts = append(s.parts, d)
+	}
+	// A capacitor wired across a constant source starts at the imposed DC voltage.
+	for i := range s.parts {
+		cap := &s.parts[i]
+		if cap.part.Kind != "capacitor" {
+			continue
+		}
+		for _, src := range s.parts {
+			if src.part.Kind != "source" {
+				continue
+			}
+			if cap.pins[0] == src.pins[0] && cap.pins[1] == src.pins[1] {
+				cap.memory = src.part.Value
+			}
+			if cap.pins[0] == src.pins[1] && cap.pins[1] == src.pins[0] {
+				cap.memory = -src.part.Value
+			}
+		}
 	}
 	n := len(s.names)
 	s.x = make([]float64, n)
@@ -330,6 +380,9 @@ func (s *solver) tick(t, dt float64) error {
 // Simulate solves a teaching model with backward Euler integration. Models use
 // fixed diode drops, finite on-resistance and thresholded logic.
 func Simulate(p Project, in Stimulus) (Solution, error) {
+	if in.Duration > 0 && in.Samples == 0 {
+		in.Samples = 121
+	}
 	s, e := prepare(p, in)
 	if e != nil {
 		return Solution{}, e
@@ -346,8 +399,11 @@ func Simulate(p Project, in Stimulus) (Solution, error) {
 	}
 	out := Solution{Volts: map[string]float64{}, Current: map[string]float64{}, Power: map[string]float64{}, Reference: s.names[0], Probe: probe, Model: "teaching-v1", Wave: []Sample{}}
 	samples := in.Samples
-	if in.Duration > 0 && samples == 0 {
-		samples = 121
+	if samples > 0 {
+		if samples*len(s.parts) > 24000 {
+			return Solution{}, errors.New("波形通道过多，请减少采样点")
+		}
+		out.Traces = map[string][]Reading{}
 	}
 	if samples > 1 && in.Duration <= 0 {
 		return Solution{}, errors.New("波形需要正的仿真时长")
@@ -378,6 +434,24 @@ func Simulate(p Project, in Stimulus) (Solution, error) {
 		}
 		if samples > 0 {
 			out.Wave = append(out.Wave, Sample{float64(i) * dt, s.x[s.index[probe]]})
+			for _, d := range s.parts {
+				if len(d.pins) != 2 || d.part.Kind == "header" {
+					continue
+				}
+				v, e := s.measure(d)
+				if e != nil {
+					return Solution{}, e
+				}
+				out.Traces[d.part.ID] = append(out.Traces[d.part.ID], v)
+			}
+			if i > 0 && in.Trigger != nil {
+				a, b := out.Wave[i-1].V, out.Wave[i].V
+				trigger := in.Trigger
+				if trigger.Edge == "rising" && a < trigger.Level && b >= trigger.Level || trigger.Edge == "falling" && a > trigger.Level && b <= trigger.Level {
+					out.Stop = &Stop{Index: i, Time: out.Wave[i].T, Edge: trigger.Edge}
+					break
+				}
+			}
 		}
 	}
 	for i, k := range s.names {
@@ -387,18 +461,25 @@ func Simulate(p Project, in Stimulus) (Solution, error) {
 		if len(d.pins) != 2 {
 			continue
 		}
-		dv := s.x[d.pins[0]] - s.x[d.pins[1]]
-		amp := dv*d.slope + d.offset
-		if !finite(amp) || !finite(amp*dv) || math.Abs(amp) > 1e3 {
-			return Solution{}, fmt.Errorf("%s 电流超出教学模型范围，请检查短路", d.part.ID)
+		reading, e := s.measure(d)
+		if e != nil {
+			return Solution{}, e
 		}
-		if math.Abs(amp) < 1e-10 {
-			amp = 0
-		}
-		out.Current[d.part.ID] = amp
-		out.Power[d.part.ID] = amp * dv
+		out.Current[d.part.ID] = reading.I
+		out.Power[d.part.ID] = reading.P
 	}
 	return out, nil
+}
+func (s *solver) measure(d device) (Reading, error) {
+	dv := s.x[d.pins[0]] - s.x[d.pins[1]]
+	amp := dv*d.slope + d.offset
+	if !finite(amp) || !finite(amp*dv) || math.Abs(amp) > 1e3 {
+		return Reading{}, fmt.Errorf("%s 电流超出教学模型范围，请检查短路", d.part.ID)
+	}
+	if math.Abs(amp) < 1e-10 {
+		amp = 0
+	}
+	return Reading{amp, amp * dv}, nil
 }
 func DefaultStimulus(p Project) Stimulus {
 	o := Stimulus{Switches: map[string]bool{}, Knobs: map[string]float64{}}

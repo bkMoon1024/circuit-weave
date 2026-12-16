@@ -1,6 +1,6 @@
 # Circuit Weave
 
-Circuit Weave is an embeddable circuit editor and step-by-step teaching toolkit. The Go package and CLI operate on the same project model as the browser renderer. Six original examples include a switched LED, a four-layer board, an RC step response, a voltage divider, an XOR experiment and a 555 oscillator.
+Circuit Weave is an embeddable circuit editor and step-by-step teaching toolkit. The Go package and CLI operate on the same project model as the browser renderer. Seven original examples include a switched LED, a four-layer board, an RC step response, a voltage divider, an XOR experiment, an eight-channel indicator board and a 555 oscillator.
 
 ## Try it
 
@@ -33,6 +33,18 @@ Use `Apply` for transactional edits, `Check` for board checks, `Compare` for end
 
 `web.Files` contains browser ES modules. Serve it under a same-origin URL. Import `CircuitView` from `view.mjs` for an interactive canvas and `review` from `review.mjs` with `review.css` for a full player. Call `destroy()` when unmounting. `web.Gallery` produces a standalone HTML export. The library does not collect student identities, call model providers or require a cloud account.
 
+## Browser execution
+
+To run the same numerical core locally, build the Wasm adapter and load the matching Go runtime in an isolated web worker. The JS call returns plain data. The optional browser build is independent of the standalone read-only gallery.
+
+```sh
+GOOS=js GOARCH=wasm go build -trimpath -o weave.wasm ./cmd/wasm
+go build -o weave ./cmd/weave
+node web/wasm.test.mjs "$(go env GOROOT)/lib/wasm/wasm_exec.js" weave.wasm ./weave
+```
+
+After loading `wasm_exec.js`, import `start` from `web/wasm.mjs` and call `const engine = await start('/weave.wasm')`. Use `engine('example', {example:'bank'})`, `engine('inspect', {project})`, `engine('apply', {project,command})` and `engine('simulate', {project,stimulus})`. Call `engine.close()` to release the instance. The optional trigger accepts `{edge:'rising',level:3}` or a falling edge. Waveform navigation reads captured samples independently of step navigation.
+
 ## Compatibility and limits
 
 | Input | Coverage |
@@ -48,7 +60,7 @@ The importer reports losses and rejects unsupported electrical structures where 
 ```sh
 go test -count=1 ./...
 go vet ./...
-node --test web/playback.test.mjs
+node --test web/playback.test.mjs web/mesh.test.mjs web/measure.test.mjs web/indexed.test.mjs web/pcb.test.mjs
 KICAD_CLI=/path/to/kicad-cli go test -run TestKiCadCLI -count=1
 ```
 

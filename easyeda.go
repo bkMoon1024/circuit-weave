@@ -171,6 +171,10 @@ func (d *Document) readEasy(j easySource, board bool) error {
 			continue
 		}
 		if board {
+			if m, ok := easyMark(a, nil); ok {
+				p.Silk = append(p.Silk, m)
+				continue
+			}
 			switch cmd {
 			case "TRACK":
 				pts := easyPts(a.at(4))
@@ -342,6 +346,11 @@ func (d *Document) easyPart(raw string, board bool) (Part, error) {
 		c.Bottom = a.at(7) == "2"
 		c.Angle = rot
 		c.Locked = a.at(10) == "1"
+		for _, field := range parts[1:] {
+			if m, ok := easyMark(fields(strings.Split(field, "~")), &c); ok {
+				c.Silk = append(c.Silk, m)
+			}
+		}
 		symbolDefaults(&c)
 	} else {
 		c.SchAngle = rot

@@ -19,14 +19,14 @@ func main() {
 	}
 }
 func run() error {
-	example := flag.String("example", "", "led, layers, rc, divider, logic or timer")
+	example := flag.String("example", "", "led, layers, rc, divider, logic, bank or timer")
 	input := flag.String("in", "", "KiCad or EasyEDA Standard design")
 	export := flag.String("export", "", "kicad_pcb, kicad_sch, easyeda_pcb, easyeda_sch, kicad_mod, kicad_sym")
 	target := flag.String("out", "", "new output path, default stdout")
 	inspect := flag.Bool("check", false, "run DRC and connectivity checks")
 	sim := flag.Bool("simulate", false, "solve using default stimulus")
 	cmd := flag.String("apply", "", "JSON command array, or - for stdin")
-	gallery := flag.Bool("gallery", false, "write a standalone HTML player with all six experiments")
+	gallery := flag.Bool("gallery", false, "write a standalone HTML player with all experiments")
 	tape := flag.Bool("steps", false, "write recorded actions for -example")
 	flag.Parse()
 	if *gallery {

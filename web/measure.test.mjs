@@ -1,0 +1,27 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {readSample,waveChart,readout} from './review.mjs'
+import {emission} from './playback.mjs'
+test('only LEDs emit light and current controls brightness',()=>{
+ const sol={current:{C1:.002,D1:.009,D2:.003,D3:-.002}}
+ assert.equal(emission({id:'C1',kind:'capacitor'},sol),0)
+ assert.equal(emission({id:'D3',kind:'led'},sol),0)
+ assert.ok(emission({id:'D1',kind:'led'},sol)>emission({id:'D2',kind:'led'},sol))
+})
+const measured={volts:{OUT:3,VCC:5},current:{D1:0},power:{D1:0},probe:'OUT',traces:{D1:[{i:.01,p:.02},{i:0,p:0}]},wave:[{t:0,v:1},{t:1,v:3}]}
+test('probe cursor uses only recorded samples, with static end-state preserved',()=>{
+ const v=readSample(measured,0)
+ assert.equal(v.volts.OUT,1)
+ assert.equal(v.current.D1,.01)
+ assert.equal(v.power.D1,.02)
+ assert.equal(measured.volts.OUT,3)
+ assert.equal(measured.current.D1,0)
+ assert.throws(()=>readSample(measured,2))
+ assert.match(waveChart(measured),/type="range"/)
+ assert.match(readout(v),/10 <small>mA/)
+})
+test('pressing an old recording without current samples never invents the past',()=>{
+ const old={...measured,traces:undefined}
+ assert.deepEqual(readSample(old,0).current,{})
+ assert.deepEqual(readSample(old,1).current,measured.current)
+})

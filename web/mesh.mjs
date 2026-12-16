@@ -1,4 +1,4 @@
-import {endpoint,rotate} from './playback.mjs'
+import {endpoint,rotate,emission} from './playback.mjs'
 
 const pi=Math.PI, TAU=pi*2
 const brass='#efb95d', solder='#becbd0', plastic='#232c38'
@@ -99,7 +99,7 @@ function component(mesh,c,z,side,sw,lit,quality,selected){
     else for(let i=0;i<7;i++)stripe(.185+i*.09,.05,r+.12,'#bd6937')
   }else if(c.kind==='led'){
     plug(2.2)
-    const red=lit?'#ff3818':'#982e39'
+    const red=lit?'#ed3520':'#8e3036'
     disk(0,0,1.2,2.85,.8,selected?'#ffe6a9':red)
     disk(0,0,2,2.5,3.65,red)
     for(let j=0;j<5;j++){
@@ -136,33 +136,52 @@ function component(mesh,c,z,side,sw,lit,quality,selected){
 
 export function buildMesh(p,opt={}){
   const mesh=meshBuilder()
-  const {box,line,tube,quad,tri}=mesh
+  const {box,line,tube,quad}=mesh
   const zs=heights(p,opt.explode||0),n=p.layers.length
   const quality=p.parts.length>150?8:24
   const visible=i=>!opt.hidden?.has(i)
-  const count=p.tracks.length+p.parts.length
+  const count=p.tracks.length+p.parts.length+p.vias.length
   const selected=opt.selected
   const body=opt.transparent?false:opt.body!==false
+  const drills=[]
+  const bore=(pt,r)=>{
+    const poly=[]
+    const steps=count>60?8:16
+    for(let j=0;j<steps;j++)poly.push({x:pt.x+Math.cos(TAU*j/steps)*r,y:pt.y+Math.sin(TAU*j/steps)*r})
+    drills.push(poly)
+  }
+  if(body&&count<420&&p.parts.reduce((sum,c)=>sum+c.pins.length,0)<500){
+    for(const c of p.parts)for(const pin of c.pins)if(pin.hole>0)bore(endpoint(c,pin),pin.hole/2)
+    for(const v of p.vias)if(v.start===0&&v.end===n-1)bore(v.at,v.hole/2)
+  }
   const plane=(poly,z,thick,tint)=>{
-    const top=poly.map(q=>at(q,z)),bottom=poly.map(q=>at(q,z-thick)),rgb=tone(tint)
-    const cross2=(a,b,c)=>(b[0]-a[0])*(c[1]-a[1])-(c[0]-a[0])*(b[1]-a[1])
-    const winding=poly.reduce((a,q,i)=>{const b=poly[(i+1)%poly.length];return a+q.x*b.y-b.x*q.y},0)
-    const indices=poly.map((_,i)=>i)
-    if(winding<0)indices.reverse()
-    for(let i=0;i<poly.length;i++){
-      const j=(i+1)%poly.length
-      quad(bottom[i],bottom[j],top[j],top[i],mul(rgb,.82))
-    }
-    let tries=0
-    while(indices.length>=3&&tries++<5000){
-      let cut=false
-      for(let j=0;j<indices.length;j++){
-        const a=indices[(j+indices.length-1)%indices.length],b=indices[j],c=indices[(j+1)%indices.length]
-        if(cross2(top[a],top[b],top[c])<0)continue
-        if(indices.some(k=>k!==a&&k!==b&&k!==c&&cross2(top[a],top[b],top[k])>0&&cross2(top[b],top[c],top[k])>0&&cross2(top[c],top[a],top[k])>0))continue
-        tri(top[a],top[b],top[c],rgb);tri(bottom[c],bottom[b],bottom[a],rgb);indices.splice(j,1);cut=true;break
+    const rgb=tone(tint),segments=[],levels=new Set()
+    for(const ring of [poly,...p.cutouts||[],...drills]){
+      for(let i=0;i<ring.length;i++){
+        let a=ring[i],b=ring[(i+1)%ring.length]
+        quad(at(a,z-thick),at(b,z-thick),at(b,z),at(a,z),mul(rgb,.82))
+        if(a.y===b.y)continue
+        if(a.y>b.y)[a,b]=[b,a]
+        levels.add(a.y);levels.add(b.y)
+        const slope=(b.x-a.x)/(b.y-a.y)
+        segments.push({start:a.y,end:b.y,x:y=>a.x+(y-a.y)*slope})
       }
-      if(!cut)break
+    }
+    const rows=[...levels].sort((a,b)=>a-b)
+    segments.sort((a,b)=>a.start-b.start)
+    let next=0,edges=[]
+    for(let i=1;i<rows.length;i++){
+      const low=rows[i-1],high=rows[i],mid=(low+high)/2
+      edges=edges.filter(e=>e.end>low)
+      while(next<segments.length&&segments[next].start<=low)edges.push(segments[next++])
+      edges.sort((a,b)=>a.x(mid)-b.x(mid))
+      for(let k=1;k<edges.length;k+=2){
+        const a=edges[k-1],b=edges[k]
+        const x0=a.x(low),x1=b.x(low),x2=b.x(high),x3=a.x(high)
+        quad([x0,low,z],[x1,low,z],[x2,high,z],[x3,high,z],rgb)
+        const z0=z-thick
+        quad([x0,low,z0],[x3,high,z0],[x2,high,z0],[x1,low,z0],rgb)
+      }
     }
   }
   for(let i=0;i<n;i++){
@@ -172,7 +191,10 @@ export function buildMesh(p,opt={}){
       if(opt.explode>0)plane(p.outline,z-.06,.28,outer?'#09634f':'#345667')
       else if(i===0)plane(p.outline,-.08,-zs.at(-1)-.16,'#09634f')
     }
-    if(opt.explode>0||!body||i===0)for(let k=0;k<p.outline.length;k++)line(p.outline[k],p.outline[(k+1)%p.outline.length],.12,z,.07,outer?'#6bc1a6':'#7191a8')
+    if(opt.explode>0||!body||i===0)for(const ring of [p.outline,...p.cutouts||[]])for(let k=0;k<ring.length;k++)line(ring[k],ring[(k+1)%ring.length],.12,z,.07,outer?'#6bc1a6':'#7191a8')
+    for(const zone of p.zones||[])if(zone.layer===i){
+      for(let k=0;k<zone.points.length;k++)line(zone.points[k],zone.points[(k+1)%zone.points.length],.2,z+.04,.06,zone.keepout?'#ff876b':p.layers[i].color)
+    }
     for(const t of p.tracks){
       if(t.layer!==i)continue
       const col=t.net===opt.net||t.id===selected?'#ffdf76':opt.explode||!body?p.layers[i].color:'#37a382'
@@ -194,7 +216,7 @@ export function buildMesh(p,opt={}){
     if(c.dnp)continue
     const side=c.bottom?-1:1
     const z=c.bottom?zs.at(-1):0
-    if(count<600)component(mesh,c,z,side,opt.stimulus?.switches?.[c.id],opt.solution?.current?.[c.id]>.0003,quality,c.id===selected)
+    if(count<600)component(mesh,c,z,side,opt.stimulus?.switches?.[c.id],emission(c,opt.solution),quality,c.id===selected)
     else box(at(c.at,z+side*1.2),4,2,2.3,c.angle,c.id===selected?'#18bca3':plastic)
   }
   return {triangles:mesh.triangles,zs}

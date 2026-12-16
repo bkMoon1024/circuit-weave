@@ -3,6 +3,7 @@ package weave
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 )
@@ -113,6 +114,14 @@ func (t *Tape) Record(actor, text string, c Command, in *Stimulus) error {
 	if !ok {
 		return errors.New("missing head")
 	}
+	c.Part.Pins = slices.Clone(c.Part.Pins)
+	c.Part.Silk = cloneMarks(c.Part.Silk)
+	c.Points = slices.Clone(c.Points)
+	c.Layers = slices.Clone(c.Layers)
+	if c.Rules != nil {
+		rules := *c.Rules
+		c.Rules = &rules
+	}
 	step := Step{Number: n, Revision: prev.Revision, Hash: prev.Hash, Actor: actor, Text: text, Command: c, Status: "ok"}
 	next := p
 	var err error
@@ -130,7 +139,14 @@ func (t *Tape) Record(actor, text string, c Command, in *Stimulus) error {
 			v := DefaultStimulus(p)
 			in = &v
 		}
-		step.Stimulus = in
+		input := *in
+		if in.Trigger != nil {
+			x := *in.Trigger
+			input.Trigger = &x
+		}
+		input.Switches = maps.Clone(in.Switches)
+		input.Knobs = maps.Clone(in.Knobs)
+		step.Stimulus = &input
 		var sol Solution
 		sol, err = Simulate(p, *in)
 		if err == nil {
@@ -176,8 +192,50 @@ func (t Tape) Prefix(i int) (Tape, error) {
 		return Tape{}, err
 	}
 	o := Tape{Version: t.Version, States: map[string]Project{}, Steps: slices.Clone(t.Steps[:i+1])}
-	for _, s := range o.Steps {
-		o.States[s.Hash] = t.States[s.Hash]
+	for n := range o.Steps {
+		s := &o.Steps[n]
+		if _, ok := o.States[s.Hash]; !ok {
+			o.States[s.Hash] = t.States[s.Hash].Clone()
+		}
+		s.Command.Part.Pins = slices.Clone(s.Command.Part.Pins)
+		s.Command.Part.Silk = cloneMarks(s.Command.Part.Silk)
+		s.Command.Points = slices.Clone(s.Command.Points)
+		s.Command.Layers = slices.Clone(s.Command.Layers)
+		if s.Command.Rules != nil {
+			r := *s.Command.Rules
+			s.Command.Rules = &r
+		}
+		if s.Stimulus != nil {
+			v := *s.Stimulus
+			if v.Trigger != nil {
+				x := *v.Trigger
+				v.Trigger = &x
+			}
+			v.Switches = maps.Clone(v.Switches)
+			v.Knobs = maps.Clone(v.Knobs)
+			s.Stimulus = &v
+		}
+		if s.Solution != nil {
+			v := *s.Solution
+			v.Current = maps.Clone(v.Current)
+			v.Power = maps.Clone(v.Power)
+			v.Volts = maps.Clone(v.Volts)
+			v.Wave = slices.Clone(v.Wave)
+			if v.Stop != nil {
+				x := *v.Stop
+				v.Stop = &x
+			}
+			v.Traces = maps.Clone(v.Traces)
+			for id, readings := range v.Traces {
+				v.Traces[id] = slices.Clone(readings)
+			}
+			s.Solution = &v
+		}
+		if s.Report != nil {
+			r := *s.Report
+			r.Issues = slices.Clone(r.Issues)
+			s.Report = &r
+		}
 	}
 	return o, nil
 }
@@ -257,6 +315,12 @@ func Demonstrate(key string) (Tape, error) {
 			return t, e
 		}
 		o.Switches["SW1"] = true
+		if key == "bank" {
+			o.Probe = "LED3"
+			o.Switches["SW3"] = true
+			o.Switches["SW6"] = true
+			o.Switches["SW8"] = true
+		}
 		if key == "logic" {
 			if e := simulate("只闭合 SW1"); e != nil {
 				return t, e

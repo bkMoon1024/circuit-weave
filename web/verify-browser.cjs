@@ -6,7 +6,7 @@ async page => {
   await page.reload()
   await page.locator('.cw-state').waitFor()
   const cases=[]
-  for(let i=0;i<6;i++){
+  for(let i=0;i<7;i++){
     await page.locator('[data-case="'+i+'"]').click()
     const title=await page.locator('h1').innerText()
     const n=await page.locator('[data-step]').count()
@@ -28,7 +28,7 @@ async page => {
       const after=cursor()
       to(2)
       const jump=cursor(),blank=!pixels()
-      return {after,jump,blank,width:main.clientWidth,height:overlay.clientHeight}
+      return {after,jump,blank,width:overlay.clientWidth,height:overlay.clientHeight}
     })
     assert(result.after===7&&result.jump===2&&result.blank,JSON.stringify(result))
     assert(result.width>100&&result.height>100,'canvas hidden')

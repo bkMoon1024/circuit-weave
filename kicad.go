@@ -200,6 +200,11 @@ func (d *Document) footprint(n *expr, nets map[string]string) (Part, error) {
 	c.Angle = at.rot()
 	c.Locked = n.has("locked")
 	c.DNP = n.get("attr").has("dnp")
+	for _, item := range n.all("") {
+		if m, ok := item.silkMark(&c); ok {
+			c.Silk = append(c.Silk, m)
+		}
+	}
 	for i, pad := range n.all("pad") {
 		pos := pad.get("at").point()
 		if c.Bottom {
@@ -298,6 +303,10 @@ func (d *Document) readBoard(n *expr) error {
 	var outlines [][]Point
 	var edges []edge
 	for _, n := range n.all("") {
+		if m, ok := n.silkMark(nil); ok {
+			p.Silk = append(p.Silk, m)
+			continue
+		}
 		switch n.arg(0) {
 		case "footprint", "module":
 			c, e := d.footprint(n, nets)

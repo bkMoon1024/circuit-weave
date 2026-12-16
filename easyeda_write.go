@@ -46,7 +46,19 @@ func writeEasy(p Project, board bool) ([]byte, error) {
 		x, y := easy(at.X), easy(at.Y)
 		attrs := "package`" + part.Footprint + "`CWKind`" + part.Kind + "`Prefix`" + part.ID + "`Value`" + part.Label
 		sub := []string{fmt.Sprintf("LIB~%s~%s~%s~%d~~%s~%s~~~0~", x, y, attrs, rot, id(), side)}
+		if board {
+			for _, m := range part.Silk {
+				rec, e := easySilk(m, &part, id())
+				if e != nil {
+					return nil, e
+				}
+				sub = append(sub, rec)
+			}
+		}
 		for i, v := range []string{part.Label, part.ID} {
+			if board && len(part.Silk) > 0 {
+				continue
+			}
 			key := []string{"N", "P"}[i]
 			ty := easy(at.Y - 3 - float64(i)*2)
 			if board {
@@ -105,6 +117,13 @@ func writeEasy(p Project, board bool) ([]byte, error) {
 		shapes = append(shapes, strings.Join(sub, "#@$"))
 	}
 	if board {
+		for _, m := range p.Silk {
+			rec, e := easySilk(m, nil, id())
+			if e != nil {
+				return nil, e
+			}
+			shapes = append(shapes, rec)
+		}
 		if len(p.Zones) > 0 {
 			return nil, errors.New("当前嘉立创标准版导出不支持铺铜和禁布区")
 		}

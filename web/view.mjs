@@ -1,11 +1,11 @@
-import {effectsFor,endpoint,rotate} from './playback.mjs'
+import {effectsFor,endpoint,emission} from './playback.mjs'
+import {drawPCB,drawFootprint} from './pcb.mjs'
 import {SolidRenderer,buildMesh,camera,heights} from './mesh.mjs'
 
 const tau=Math.PI*2
 const ink='#d9e9f0',gold='#f3c16c',mint='#50d6c6',slate='#8097a8'
 const dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y)
 const offset=(p,x,y)=>({x:p.x+x,y:p.y+y})
-const fmt=v=>Number(v.toFixed(2)).toString()
 function polygon(c,points,stroke,fill,width=1,closed=true) {
   if(!points.length)return
   c.beginPath()
@@ -65,7 +65,7 @@ function sym(c,o,s,selected,on,lit) {
       else if(a==='clock')l([[-2.7,1],[-1.8,1],[-1.8,-1],[0,-1],[0,1],[1.8,1],[1.8,-1],[2.7,-1]])
       else l(Array.from({length:25},(_,i)=>[(i-12)*.22,Math.sin(i*Math.PI/12)*1.2]))
     }else if(a==='led'||a==='diode'){
-      stub(2);if(lit)glow(c,{x:0,y:0},s*6,'#ff6845')
+      stub(2);if(lit){c.save();c.globalAlpha=lit;glow(c,{x:0,y:0},s*6,'#ff6845');c.restore()}
       l([[-2,-2.6],[2,0],[-2,2.6],[-2,-2.6]]);l([[2,-2.6],[2,2.6]])
       if(a==='led')for(const i of [-1,1]){l([[i,-2.4],[i+1.7,-4.1],[i+.8,-4.1]],lit?'#ffb078':color);l([[i+1.7,-4.1],[i+1.7,-3.2]],color)}
     }else if(a==='switch'){
@@ -84,33 +84,6 @@ function sym(c,o,s,selected,on,lit) {
     }
   }
 }
-function package2D(c,part,s,selected,on,lit){
-  const k=part.kind,col=selected?gold:'#b9d8ca'
-  const d=part.pins.reduce((v,p)=>({x:Math.max(v.x,Math.abs(p.offset.x)),y:Math.max(v.y,Math.abs(p.offset.y))}),{x:0,y:0})
-  const w=Math.max(4.8,d.x*2+2.5)*s,h=Math.max(4.5,d.y*2+3)*s
-  c.lineWidth=1.25
-  if(k==='led'||k==='capacitor'){
-    const r=(k==='led'?2.95:3.65)*s
-    if(lit)glow(c,{x:0,y:0},r*2.5,'#ff462a')
-    circle(c,{x:0,y:0},r,lit?'#f55031b0':'#143740ba',col,1.4)
-    if(k==='led')line(c,[{x:r*.81,y:-r*.55},{x:r*.81,y:r*.55}],col,1.8)
-  }else if(k==='resistor'||k==='diode'||k==='inductor'){
-    const size=Math.max(1.1,d.x*.7)
-    rect(c,-size*s,-1.42*s,2*size*s,2.84*s,.6*s,'#173e41ce',col,1.2)
-    for(const v of [-.5,-.25,.05,.55])rect(c,size*s*v,-1.3*s,.26*s,2.6*s,0,'#8bb6af',null)
-  }else if(k==='switch'){
-    rect(c,-4.6*s,-3.15*s,9.2*s,6.3*s,.55*s,'#133241ed',col,1.3)
-    rect(c,-2.5*s,-1.3*s,5*s,2.6*s,.4*s,'#0c1e2a',col)
-    rect(c,(on?.1:-2.4)*s,-1.2*s,2.3*s,2.4*s,.35*s,on?mint:'#e6e5db',null)
-  }else if(k==='pin'||k==='ground'){circle(c,{x:0,y:0},s*1.7,null,col,1.3)}
-  else{
-    rect(c,-w/2,-h/2,w,h,.6*s,'#153443c9',col,1.4)
-    if(k==='source'||k==='clock'||k==='sine')line(c,[{x:0,y:-h/2},{x:0,y:h/2}],col,1)
-    else {circle(c,{x:-w*.26,y:-h*.31},s*.45,col);if(s>4&&part.pins.length>3)text(c,{x:0,y:0},k==='timer'?'555':k.toUpperCase().slice(0,4),ink,Math.min(s*1.3,14))}
-  }
-  return k==='switch'?{w:9.2,h:6.3}:k==='led'?{w:5.9,h:5.9}:k==='capacitor'?{w:7.3,h:7.3}:{w:w/s,h:h/s}
-}
-
 export class CircuitView{
   constructor(host,{onPick=()=>{},onMove=()=>{},onPoint=()=>{},onHover=()=>{},onZoom=()=>{}}={}){
     this.host=host
@@ -169,6 +142,8 @@ export class CircuitView{
     if(!d){
       const hit=this.hit(pos)
       this.host.style.cursor=hit?'pointer':s.tool?'crosshair':'grab'
+      this.cursor=pos
+      if(this.state.preview?.length)this.paintOverlay()
       this.events.onHover(hit,this.world(pos))
       return
     }
@@ -177,7 +152,7 @@ export class CircuitView{
     if(!d.moved)return
     const dx=pos.x-d.last.x,dy=pos.y-d.last.y
     if(!d.forcePan&&d.target?.type==='part'&&s.editable&&!s.tool){
-      d.preview=true;this.paintOverlay()
+      d.last=pos;d.preview=true;this.paintOverlay()
     }else if(s.mode==='3d'&&!d.forcePan){
       s.yaw+=dx*.009;s.pitch=Math.min(3.1,Math.max(.04,s.pitch+dy*.008));this.draw()
     }else{s.dx+=dx;s.dy+=dy;this.draw()}
@@ -238,7 +213,7 @@ export class CircuitView{
     this.solid.style.display=three?'':'none'
     if(three)this.drawSolid()
     else{
-      if(s.grid)this.drawGrid()
+      if(s.grid&&this.sch)this.drawGrid()
       if(this.sch)this.drawDiagram()
       else this.drawBoard()
     }
@@ -263,7 +238,8 @@ export class CircuitView{
       const sign=part.bottom?-1:1,base=part.bottom?zs.at(-1):0
       const center=this.project(part.at,base+sign*({led:5,source:4,capacitor:5,switch:3.4}[part.kind]||2))
       this.targets.push({id:part.id,type:'part',at:center,radius:Math.max(10,scale*4.4)})
-      if(part.kind==='led'&&s.solution?.current?.[part.id]>.0003)glow(c,center,Math.min(85,scale*6),'#ff6133')
+      const light=emission(part,s.solution)
+      if(light>0){c.save();c.globalAlpha=light;glow(c,center,Math.min(60,scale*4.7),'#ff6133');c.restore()}
       if(s.labels&&scale>2){
         const at=offset(center,0,-Math.min(48,scale*4.4)-10)
         line(c,[offset(center,0,-3),offset(at,0,9)],'#a5c9cb9c')
@@ -289,14 +265,22 @@ export class CircuitView{
   drawDiagram(){
     const {ctx:c,state:s,scale:k,p}=this
     const {nets,refs}=this.netPoints(true)
+    const byNet=new Map()
+    for(const w of p.wires||[]){
+      const name=refs.get(w.from)?.pin.net
+      if(!byNet.has(name))byNet.set(name,[])
+      byNet.get(name).push(w)
+    }
     for(const [net,pins] of nets){
-      const explicit=(p.wires||[]).filter(w=>refs.get(w.from)?.pin.net===net)
+      const explicit=byNet.get(net)||[]
       const sets=new Map(pins.map(a=>[a.ref,a.ref]))
+      const root=k=>{while(sets.get(k)!==k){sets.set(k,sets.get(sets.get(k)));k=sets.get(k)}return k}
       const connect=(a,b,points=[])=>{
         if(!a||!b)return
-        const x=sets.get(a.ref),y=sets.get(b.ref)
+        if(!sets.has(a.ref)||!sets.has(b.ref))return
+        const x=root(a.ref),y=root(b.ref)
         if(x===y)return
-        for(const [i,v] of sets)if(v===y)sets.set(i,x)
+        sets.set(y,x)
         const mid=(a.at.x+b.at.x)/2
         let path=points.length?points.map(v=>this.project(v)):[{x:mid,y:a.at.y},{x:mid,y:b.at.y}]
         if(!points.length&&Math.abs(a.at.x-b.at.x)>1&&Math.abs(a.at.y-b.at.y)>1){
@@ -315,7 +299,7 @@ export class CircuitView{
       const at=this.project(part.sch)
       const active=part.id===s.selected
       c.save();c.translate(at.x,at.y);c.rotate((part.schAngle||0)*Math.PI/180)
-      sym(c,part,k,active,s.stimulus?.switches?.[part.id],s.solution?.current?.[part.id]>.0003)
+      sym(c,part,k,active,s.stimulus?.switches?.[part.id],emission(part,s.solution))
       c.restore()
       if(s.labels){
         const tall=part.schAngle%180!==0
@@ -336,85 +320,26 @@ export class CircuitView{
       text(c,offset(a,-6,-10),name,name===s.net?gold:'#7bbcb5',10,'right')
     }
   }
-  drawBoard(){
-    const {ctx:c,p,state:s,scale:k}=this
-    const points=arr=>arr.map(pt=>this.project(pt))
-    const outline=points(p.outline)
-    polygon(c,outline,'#68b5aa','#123a40c7',1.55)
-    for(const cut of p.cutouts||[])polygon(c,points(cut),'#79a4a7','#0c2030',1)
-    if(s.grid){
-      const box=boxOf(outline),a=offset(box.mid,-box.w/2,box.h/2+16),b=offset(a,box.w,0)
-      line(c,[offset(a,0,-4),offset(a,0,4),a,b,offset(b,0,-4),offset(b,0,4)],'#5c8798')
-      text(c,offset(a,box.w/2,12),fmt(box.w/k)+' mm',slate,11)
+  drawBoard(){drawPCB(this)}
+  ghost(obj,pos,alpha,angle){
+    const c=this.effects
+    c.save();c.globalAlpha=alpha;c.translate(pos.x,pos.y)
+    if(this.state.mode==='3d'){
+      c.transform(Math.cos(this.state.yaw),Math.sin(this.state.yaw)*Math.cos(this.state.pitch),-Math.sin(this.state.yaw),Math.cos(this.state.yaw)*Math.cos(this.state.pitch),0,0)
     }
-    const order=p.layers.map((_,i)=>i).reverse().filter(i=>i!==s.active)
-    order.push(s.active)
-    for(const i of order){
-      if(s.hidden.has(i))continue
-      c.globalAlpha=s.dim&&s.active!==i?.2:1
-      const col=p.layers[i].color
-      for(const z of p.zones||[])if(z.layer===i)polygon(c,points(z.points),z.keepout?'#ef8171':col,z.keepout?'#ce554339':col+'42',1.4)
-      for(const t of p.tracks){
-        if(t.layer!==i)continue
-        const path=points(t.points),active=t.id===s.selected||t.net===s.net
-        const width=Math.max(1.6,k*t.width)
-        if(active)line(c,path,'#f8ed9042',width+9)
-        line(c,path,'#081d27a8',width+2.4)
-        line(c,path,active?'#ffe077':col,width)
-        for(let j=1;j<path.length;j++)this.targets.push({type:'track',id:t.id,net:t.net,at:path[j-1],b:path[j],radius:width/2+4})
-      }
-      c.globalAlpha=1
-    }
-    const {nets,refs}=this.netPoints(false)
-    if(s.air){
-      const open=new Set(s.report?.issues?.filter(i=>i.code==='unrouted').map(i=>refs.get(i.object)?.pin.net))
-      c.setLineDash([4,6])
-      for(const [name,pins] of nets)if(open.has(name)||(!s.report&&!p.tracks.some(t=>t.net===name)))line(c,pins.map(d=>d.at),'#e7e0aec0',1)
-      c.setLineDash([])
-    }
-    for(const v of p.vias){
-      if(!p.layers.some((_,i)=>!s.hidden.has(i)&&i>=v.start&&i<=v.end))continue
-      const pt=this.project(v.at)
-      circle(c,pt,v.width*k/2,v.id===s.selected?mint:gold,'#151f28',1.2)
-      circle(c,pt,v.hole*k/2,'#091824')
-      this.targets.push({type:'via',id:v.id,net:v.net,at:pt,radius:Math.max(v.width*k/2,6)})
-    }
-    for(const part of p.parts){
-      const center=this.project(part.at),active=part.id===s.selected
-      const action=part.kind==='switch'&&s.stimulus?.switches?.[part.id]
-      if(s.parts){
-        c.save();c.translate(center.x,center.y)
-        c.scale(s.flip?-1:1,1);c.rotate((part.angle||0)*Math.PI/180);if(part.bottom)c.scale(-1,1)
-        if(part.dnp)c.globalAlpha=.42
-        const bounds=package2D(c,part,k,active,action,s.solution?.current?.[part.id]>.0003);c.restore()
-        if(active){
-          const r=k*Math.hypot(bounds.w,bounds.h)*.55+4
-          circle(c,center,r,null,gold,1.15)
-        }
-        this.targets.push({type:'part',id:part.id,at:center,radius:Math.max(10,k*Math.max(bounds.w,bounds.h)/2)})
-        if(s.labels&&k>2.2){
-          const r=(part.angle%180?bounds.w:bounds.h)*k/2
-          const align=part.angle%180?'left':'center',t=align==='left'?offset(center,Math.min(k*5,44),-7):offset(center,0,-r-12)
-          text(c,t,part.id+(part.locked?' · 锁定':''),active?gold:ink,Math.min(15,Math.max(11,k*1.5)),align,true)
-          if(k>4)text(c,align==='left'?offset(t,0,16):offset(center,0,r+12),part.label,'#a5c8ca',12,align)
-        }
-      }
-    }
-    for(const pin of refs.values()){
-      if(!pin.pin.hole&&s.hidden.has(pin.part.bottom?p.layers.length-1:0))continue
-      const x=pin.pin,pt=pin.at,accent=x.net===s.net&&s.net
-      const fill=accent?'#ffed89':x.net?gold:'#f59980'
-      if(accent)circle(c,pt,k*x.width*.73,'#fde98338')
-      if(x.shape==='rect'){
-        c.save();c.translate(pt.x,pt.y);c.rotate(pin.part.angle*Math.PI/180);rect(c,-k*x.width/2,-k*x.height/2,k*x.width,k*x.height,1,fill,'#473d30');c.restore()
-      }else circle(c,pt,Math.max(2,k*x.width/2),fill,'#5b4930',1)
-      if(x.hole)circle(c,pt,k*x.hole/2,'#0b1d2a')
-      this.targets.push({type:'pin',id:pin.part.id,ref:pin.ref,net:x.net,at:pt,radius:Math.max(5,k*x.width*.5)})
-    }
-    if(s.report)for(const i of s.report.issues.filter(i=>i.severity==='error'))circle(c,this.project(i.at),Math.max(9,k*1.3),null,'#ff8276',2)
+    c.rotate(((this.sch?obj.schAngle:obj.angle)||0)*Math.PI/180+angle)
+    if(this.sch)sym(c,obj,this.scale,true,this.state.stimulus?.switches?.[obj.id],false)
+    else drawFootprint(c,obj,this.scale,true)
+    c.restore()
   }
   animate(tape,n,signal){
     const step=tape.steps[n],effects=effectsFor(tape,n,this.sch)
+    const final=tape.states[step.hash],before=tape.states[tape.steps[n-1]?.hash]
+    const moving=['move','place','rotate','remove','layout','flip'].includes(step.command.op)
+    if(moving)for(const effect of effects){
+      const part=final.parts.find(c=>c.id===effect.id)||before?.parts.find(c=>c.id===effect.id)
+      if(part)effect.part=part
+    }
     if(signal?.aborted||!effects.length||matchMedia('(prefers-reduced-motion: reduce)').matches)return Promise.resolve()
     const key=++this.serial
     return new Promise(done=>{
@@ -439,9 +364,20 @@ export class CircuitView{
     const c=this.effects
     if(!this.w)return
     c.clearRect(0,0,this.w,this.h)
+    if(this.state.preview?.length){
+      const path=this.state.preview.map(q=>this.project(q))
+      line(c,path,mint,2)
+      for(const p of path)circle(c,p,3.6,gold)
+      if(this.cursor){
+        c.setLineDash([5,4]);line(c,[path.at(-1),this.cursor],mint,1.6);c.setLineDash([])
+        circle(c,this.cursor,5,null,mint,1.5)
+      }
+    }
     if(this.drag?.preview){
-      const {start,last}=this.drag
+      const {start,last,target}=this.drag
+      const obj=this.p.parts.find(x=>x.id===target.id)
       line(c,[start,last],mint,1.5);circle(c,last,14,'#4dd9c839',mint,1.5)
+      if(obj)this.ghost(obj,offset(target.at,last.x-start.x,last.y-start.y),.78,0)
     }
     for(const [key,job] of this.jobs){
       const elapsed=performance.now()-job.start
@@ -452,11 +388,21 @@ export class CircuitView{
       for(const e of job.effects.slice(0,150)){
         const pts=e.points.map(q=>this.project(q,this.zs[e.layer]||0))
         if(!pts.length)continue
-        if(pts.length===1||dist(pts[0],pts.at(-1))<.1)pts.unshift(offset(pts[0],-42,-30))
+        if(pts.length===1||dist(pts[0],pts.at(-1))<.1){
+          if(job.step.command.op==='place')pts.unshift({x:Math.max(20,pts[0].x-125),y:Math.max(35,pts[0].y-80)})
+          else pts.unshift(offset(pts[0],-42,-30))
+        }
         const v=(pts.length-1)*k,a=Math.min(pts.length-2,Math.floor(v))
         const pos=offset(pts[a],(pts[a+1].x-pts[a].x)*(v-a),(pts[a+1].y-pts[a].y)*(v-a))
         line(c,[...pts.slice(0,a+1),pos],col+'aa',3.5);circle(c,pos,7+6*k,col+'28',col,1.5)
+        if(e.part&&key===this.serial&&k<1){
+          const removed=job.step.command.op==='remove'
+          const rotation=job.step.command.op==='rotate'?-Math.PI/2*(1-k):0
+          const ghostPos=removed?offset(pts.at(-1),0,-25*k):pos
+          this.ghost(e.part,ghostPos,removed?.75*(1-k):.75,rotation)
+        }
         if(key===this.serial&&e===job.effects[0]){
+          if(elapsed>540)circle(c,pos,6+Math.min(1,(elapsed-540)/260)*16,null,col,1.4)
           polygon(c,[[0,0],[2,22],[8,16],[13,26],[18,23],[13,14],[21,13]].map(([x,y])=>offset(pos,x,y)),'#fff',col,1.5)
           const label=({agent:'Agent',student:'学生',example:'演示',engine:'检查'})[job.step.actor]||'操作'
           rect(c,pos.x+18,pos.y+21,52,22,6,col)

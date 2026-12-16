@@ -37,8 +37,26 @@ func footprint(out *bytes.Buffer, c Part, net map[string]int, standalone bool) {
 			l = layer + ".Fab"
 			hide = "(hide yes)"
 		}
-		write(out, " (property %q %q (at 0 %d %d) (layer %q) %s (effects (font (size 1 1) (thickness 0.15))))\n", f[0], f[1], i*2-3, -c.Angle, l, hide)
+		at := Point{0, float64(i*2 - 3)}
+		angle := -c.Angle
+		size := 1.
+		width := .15
+		for _, m := range c.Silk {
+			if strings.EqualFold(m.Role, f[0]) {
+				at = m.Points[0]
+				if c.Bottom {
+					at.X = -at.X
+				}
+				angle = -m.Angle - c.Angle
+				hide = ""
+				l = silkLayer(m.Bottom != c.Bottom)
+				size = m.Size
+				width = m.Width
+			}
+		}
+		write(out, " (property %q %q (at %s %d) (layer %q) %s (effects (font (size %s %s) (thickness %s))))\n", f[0], f[1], xy(at), angle, l, hide, fnum(size), fnum(size), fnum(width))
 	}
+	writeMarks(out, c.Silk, &c)
 	if c.DNP {
 		write(out, " (attr dnp)\n")
 	}
@@ -122,6 +140,7 @@ func writeBoard(p Project) ([]byte, error) {
 		ids[k] = i + 1
 		w(" (net %d %q)\n", i+1, k)
 	}
+	writeMarks(&out, p.Silk, nil)
 	for _, part := range p.Parts {
 		footprint(&out, part, ids, false)
 	}

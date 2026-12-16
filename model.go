@@ -3,6 +3,7 @@
 package weave
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -82,6 +83,7 @@ type Pin struct {
 	Shape  string  `json:"shape,omitempty"`
 }
 type Part struct {
+	Silk      []Mark  `json:"silk,omitempty"`
 	ID        string  `json:"id"`
 	Kind      string  `json:"kind"`
 	Label     string  `json:"label"`
@@ -153,6 +155,7 @@ type Zone struct {
 	Keepout bool    `json:"keepout,omitempty"`
 }
 type Project struct {
+	Silk    []Mark    `json:"silk,omitempty"`
 	Version int       `json:"version"`
 	Title   string    `json:"title"`
 	Outline []Point   `json:"outline"`
@@ -209,9 +212,11 @@ func (p Project) Pin(ref string) *Pin {
 }
 func (p Project) Clone() Project {
 	q := p
+	q.Silk = cloneMarks(p.Silk)
 	q.Parts = slices.Clone(p.Parts)
 	for i := range q.Parts {
 		q.Parts[i].Pins = slices.Clone(p.Parts[i].Pins)
+		q.Parts[i].Silk = cloneMarks(p.Parts[i].Silk)
 	}
 	q.Layers = slices.Clone(p.Layers)
 	q.Outline = slices.Clone(p.Outline)
@@ -239,6 +244,10 @@ func (p Project) Hash() string {
 	b, e := json.Marshal(p)
 	if e != nil {
 		return ""
+	}
+	// PostgreSQL jsonb normalizes negative zero. Leave string values intact.
+	if bytes.Contains(b, []byte("-0")) {
+		b = normalizeZero(b)
 	}
 	h := sha256.Sum256(b)
 	return hex.EncodeToString(h[:])
@@ -280,7 +289,10 @@ func (p Project) Validate() error {
 	if p.Version != Version || !textOK(p.Title, 300) || strings.TrimSpace(p.Title) == "" {
 		return errors.New("invalid project header")
 	}
-	if !validatePoints(p.Outline, 3) || len(p.Layers) < 2 || len(p.Layers) > 32 {
+	if !validMarks(p.Silk) {
+		return errors.New("invalid board silkscreen")
+	}
+	if !validPolygon(p.Outline) || len(p.Layers) < 2 || len(p.Layers) > 32 {
 		return errors.New("invalid outline or stack")
 	}
 	if !(positive(p.Rules.Width) && positive(p.Rules.Clearance) && positive(p.Rules.Edge) && positive(p.Rules.Drill)) {
@@ -300,9 +312,17 @@ func (p Project) Validate() error {
 		}
 		names[l.Name] = true
 	}
-	for _, cut := range p.Cutouts {
-		if !validatePoints(cut, 3) {
+	if len(p.Cutouts) > 500 {
+		return errors.New("too many cutouts")
+	}
+	for k, cut := range p.Cutouts {
+		if !validPolygon(cut) || !inside(cut[0], p.Outline) || polysTouch(cut, p.Outline) {
 			return errors.New("invalid cutout")
+		}
+		for _, other := range p.Cutouts[:k] {
+			if inside(cut[0], other) || inside(other[0], cut) || polysTouch(cut, other) {
+				return errors.New("overlapping cutouts")
+			}
 		}
 	}
 	ids := map[string]bool{}
@@ -317,6 +337,9 @@ func (p Project) Validate() error {
 	count := 0
 	endpoints := map[string]string{}
 	for _, part := range p.Parts {
+		if !validMarks(part.Silk) {
+			return fmt.Errorf("%s invalid silkscreen", part.ID)
+		}
 		if !register(part.ID) || !part.At.valid() || !part.Sch.valid() || !finite(part.Value) || math.Abs(part.Value) > 1e16 || len(part.Pins) < 1 || len(part.Pins) > 2048 || !textOK(part.Label, 256) || !textOK(part.Footprint, 256) || !textOK(part.Kind, 64) || part.Kind == "" || !textOK(part.Model, 256) || !textOK(part.Sheet, 256) || part.Angle > 360000 || part.Angle < -360000 || part.SchAngle > 360000 || part.SchAngle < -360000 {
 			return fmt.Errorf("invalid or duplicate part %q", part.ID)
 		}
