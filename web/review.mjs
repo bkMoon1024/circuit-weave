@@ -1,9 +1,14 @@
-import {Playback,frame,IndexedFrames} from './playback.mjs'
+import {Playback,frame,IndexedFrames,taskProgress} from './playback.mjs'
 import {CircuitView} from './view.mjs'
 import {copperColor,boardStyles} from './pcb.mjs'
 
 export function escapeHTML(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 const esc=escapeHTML
+export function sheetPicker(project,sheet){
+ const names=[...new Set(project.parts.map(c=>c.sheet||'/'))]
+ if(names.length<2)return ''
+ return '<select data-sheet aria-label="原理图图页"><option value="">全部图页</option>'+names.map(n=>'<option value="'+esc(n)+'" '+(n===sheet?'selected':'')+'>'+esc(n==='/'?'根图页':n)+'</option>').join('')+'</select>'
+}
 const vectors={
  next:'M4 12h16m-7-7 7 7-7 7',prev:'M20 12H4m7-7-7 7 7 7',
  repeat:'M3 12a9 9 0 1 1 3 6.7M3 5v7h7',
@@ -35,21 +40,36 @@ export function readSample(solution,index) {
  for(const [key,v] of Object.entries(solution.traces||{})){
    if(v[index]){current[key]=v[index].i;power[key]=v[index].p}
  }
- return {...solution,volts:{[solution.probe]:sample.v},current,power,wave:[],time:sample.t}
+ const volts=Object.fromEntries(Object.entries(solution.channels||{}).filter(([,v])=>Number.isFinite(v?.[index])).map(([k,v])=>[k,v[index]]))
+ return {...solution,volts:{...volts,[solution.probe]:sample.v},current,power,wave:[],time:sample.t}
+}
+function waveSeries(sol){
+ return [[sol.probe,sol.wave.map(s=>s.v)],...Object.entries(sol.channels||{}).filter(([name,values])=>name!==sol.probe&&values?.length===sol.wave.length).slice(0,3)]
+}
+export function waveCSV(sol){
+ const series=waveSeries(sol)
+ const currents=Object.entries(sol.traces||{}).filter(([,samples])=>samples?.length===sol.wave.length)
+ const quote=s=>'"'+String(s).replaceAll('"','""')+'"'
+ const header=['t (s)',...series.map(([n])=>quote('V('+n+')')), ...currents.map(([n])=>quote('I('+n+') (A)'))]
+ const rows=sol.wave.map((v,i)=>[v.t,...series.map(([,values])=>values[i]),...currents.map(([,samples])=>samples[i].i)])
+ return '\uFEFF'+[header,...rows].map(row=>row.join(',')).join('\r\n')
 }
 export function waveChart(solution){
  const wave=solution?.wave
  if(!wave?.length)return ''
- const volt=wave.map(v=>v.v),lo=Math.min(0,...volt),hi=Math.max(.1,...volt),end=wave.at(-1).t
- const points=wave.map(v=>(8+v.t/(end||1)*264).toFixed(2)+','+(83-(v.v-lo)/(hi-lo)*68).toFixed(2)).join(' ')
- const label=esc(solution.probe)+' · '+display(hi)+' V'
+ const series=waveSeries(solution)
+ const volt=series.flatMap(([,v])=>v),lo=Math.min(0,...volt),hi=Math.max(.1,...volt),end=wave.at(-1).t
+ const points=values=>wave.map((v,i)=>(8+v.t/(end||1)*264).toFixed(2)+','+(83-(values[i]-lo)/(hi-lo)*68).toFixed(2)).join(' ')
+ const colors=['#00857e','#5764ca','#b35518','#803794']
+ const label=series.map(([name],i)=>`<span style="color:${colors[i]}">${esc(name)}</span>`).join(' · ')
+ const scale=display(lo)+' … '+display(hi)+' V'
  const stop=solution.stop?' · '+(solution.stop.edge==='rising'?'上升沿':'下降沿')+'已触发':''
  return `<div class="cw-chart"><div><strong>${label}</strong><span data-instant>${display(end*1000)} ms</span></div>
- <svg viewBox="0 0 280 96" role="img" aria-label="${label} 电压波形"><path d="M8 15h264M8 49h264M8 83h264M74 9v80m66-80v80m66-80v80" fill="none" stroke="#c8dede" stroke-dasharray="3 4"/>
- <polyline fill="none" stroke="#00857e" stroke-width="2.4" stroke-linejoin="round" points="${points}"/>
+ <svg viewBox="0 0 280 96" role="img" aria-label="${esc(solution.probe)} 电压波形 · ${scale}"><path d="M8 15h264M8 49h264M8 83h264M74 9v80m66-80v80m66-80v80" fill="none" stroke="#c8dede" stroke-dasharray="3 4"/>
+ ${series.map(([,values],i)=>`<polyline fill="none" stroke="${colors[i]}" stroke-width="2.25" stroke-linejoin="round" points="${points(values)}"/>`).reverse().join('')}
  <path data-marker d="M272 7v84" stroke="#c96c12" stroke-width="1.5"/></svg>
  <label>采样点 <input data-sample type="range" min="0" max="${wave.length-1}" value="${wave.length-1}" aria-label="仿真采样点"></label>
- ${stop?'<small>'+esc(stop.slice(3))+'</small>':''}</div>`
+ <small>${scale}${esc(stop)}</small></div>`
 }
 export function selectSample(root,slider,solution,view) {
  const i=slider.valueAsNumber,v=readSample(solution,i)
@@ -59,8 +79,13 @@ export function selectSample(root,slider,solution,view) {
  chart.querySelector('[data-instant]').textContent=display(v.time*1000)+' ms'
  const meter=root.querySelector('.cw-meter')
  if(meter)meter.outerHTML=readout(v)
- view.update(view.p,{solution:v})
+ if(view)view.update(view.p,{solution:v})
  return v
+}
+function readingLabel(solution){
+ const amp=meterBranch(solution)
+ const t=solution.time!=null?display(solution.time*1000)+' ms · ':''
+ return t+solution.probe+'  '+display(solution.volts[solution.probe])+' V'+(amp?'   '+amp[0]+'  '+display(amp[1]*1000)+' mA':'')
 }
 function meterBranch(solution){
  const currents=Object.entries(solution.current)
@@ -71,6 +96,7 @@ export function readout(solution) {
  const amp=meterBranch(solution)
  return `<div class="cw-meter">
  <div><span>${esc(solution.probe)} 电压</span><strong>${display(solution.volts[solution.probe])} <small>V</small></strong></div>
+ ${Object.keys(solution.channels||{}).filter(name=>name!==solution.probe).slice(0,3).map(name=>`<div><span>${esc(name)} 电压</span><strong>${display(solution.volts[name])} <small>V</small></strong></div>`).join('')}
  ${amp?' <div><span>'+esc(amp[0])+' 电流</span><strong>'+display(amp[1]*1000)+' <small>mA</small></strong></div>':''}</div>${waveChart(solution)}`
 }
 export function review(host,cases,options={}){
@@ -98,7 +124,7 @@ export function review(host,cases,options={}){
  <aside class="cw-right"><div class="cw-bar"><b>本步记录</b><span class="cw-state"></span></div><div class="cw-body"></div></aside>
  </div>
  <div class="cw-footnote"><div class="cw-flag"></div><div class="cw-caption"></div><div class="cw-scale"></div><span>${esc(options.footnote||'教学模型 · 结果来自已保存的设计步骤，不能作为生产验证。')}</span><span>方向键逐步查看 · 点击目录直接跳转</span></div>`
- let current=0,tape,lesson,player,state,mode=options.mode||'pcb',hidden=new Set(),picked=null,spread=0,showSilk=true,grid=true
+ let current=0,tape,lesson,player,state,mode=options.mode||'pcb',hidden=new Set(),picked=null,spread=0,showSilk=true,grid=true,sheet='',sample=null
  const view=new CircuitView($('.cw-screen'),{
    onPick:item=>{picked=item;paint()},
    onPoint:()=>{picked=null;paint()},
@@ -129,15 +155,16 @@ export function review(host,cases,options={}){
   const pure=host.classList.contains('is-focus')
   const cmd=step.command
   const solution=measurement?.solution
+  const reading=sample!=null&&solution?.wave?.[sample]?readSample(solution,sample):solution
   const selected=picked?.id||cmd.id||cmd.part?.id
   const net=picked?.net||(!picked&&cmd.net)||''
-  view.update(p,{mode,selected,net,hidden,explode:spread,solution,stimulus:measurement?.stimulus,report,labels:true,parts:showSilk,grid:!pure&&grid,air:!pure})
+  view.update(p,{mode,sheet,selected,net,hidden,explode:spread,solution:reading,stimulus:measurement?.stimulus,report,labels:true,parts:showSilk,grid:!pure&&grid,air:!pure})
   for(const b of all('[data-mode]'))b.setAttribute('aria-pressed',String(b.dataset.mode===mode))
   $('.cw-flag').innerHTML='<i></i>'+({sch:'原理图',pcb:'PCB', '3d':'3D 模型'})[mode]+'  /  '+p.parts.length+' 个器件'
   $('.cw-caption').textContent=mode==='3d'?'拖动旋转 · 滚轮缩放':'拖动画布 · 选择器件或网络'
   $('.cw-scale').textContent=net||'v'+step.revision
-  $('.cw-readings').textContent=solution?solution.probe+'  '+display(solution.volts[solution.probe])+' V   '+[meterBranch(solution)].filter(Boolean).map(([d,i])=>d+'  '+display(i*1000)+' mA').join(''):step.text
-  $('.cw-layers').innerHTML=mode==='sch'?'<span>网络连接</span><span>点击端点追踪网络</span>':
+  $('.cw-readings').textContent=reading?readingLabel(reading):step.text
+  $('.cw-layers').innerHTML=mode==='sch'?sheetPicker(p,sheet)+'<span>网络连接</span><span>点击端点追踪网络</span>':
    p.layers.map((l,i)=>`<button data-layer="${i}" aria-pressed="${!hidden.has(i)}"><i style="background:${/^#[\da-f]{6}$/i.test(l.color)?copperColor(p.layers,i):'#668899'}"></i>${esc(l.name)}</button>`).join('')+
    (mode==='pcb'?`<button data-option="silk" aria-pressed="${showSilk}"><i style="background:${boardStyles.silk}"></i>丝印</button><button data-option="grid" aria-pressed="${grid}">网格</button>`:'')+
    (mode==='3d'?`<label>分层 <input aria-label="层间距" type="range" min="0" max="10" step=".5" value="${spread}"></label>`:'')
@@ -147,18 +174,32 @@ export function review(host,cases,options={}){
   host.dataset.view=mode
   const part=p.parts.find(a=>a.id===selected)
   let panel=`<div class="cw-detail"><small>步骤 ${short(step.number)} · ${esc(actorName[step.actor]||step.actor)}</small><h2>${esc(step.text)}</h2>
-    ${step.detail?'<p>'+esc(step.detail)+'</p>':''}${step.related?'<button class="cw-link" data-go="'+step.related+'">回看第 '+step.related+' 步</button>':''}</div>`
+    ${step.detail?'<p>'+(step.solution?.wave?.length?'末次采样 · ':'')+esc(step.detail)+'</p>':''}${step.related?'<button class="cw-link" data-go="'+step.related+'">回看第 '+step.related+' 步</button>':''}</div>`
   if(picked&&part)panel+=`<section><h3>${esc(part.id)} · ${esc(part.label)}</h3><p>${esc(part.footprint)}</p><div class="cw-pinlist">${part.pins.map(q=>`<button data-net="${esc(q.net)}"><span>${esc(q.num)} · ${esc(q.name||'引脚')}</span><b>${esc(q.net||(q.nc?'不连接':'未连接'))}</b></button>`).join('')}</div></section>`
-  if(solution)panel+=`<section><h3>仿真读数</h3>${readout(solution)}</section>`
+  if(solution)panel+=`<section><h3>仿真读数</h3>${readout(solution)}${solution.wave?.length?'<button data-action="csv">导出波形 CSV</button>':''}</section>`
   if(report)panel+=`<section><h3>设计检查</h3><div class="cw-facts"><p>网络 <b>${report.nets}</b></p><p>过孔 <b>${report.vias}</b></p><p>未布通 <b>${report.unrouted}</b></p><p>错误 <b>${report.errors}</b></p></div>
    ${report.issues.slice(0,6).map(i=>`<p class="cw-alert">${esc(i.object)} · ${esc(i.message)}</p>`).join('')}</section>`
+  const plan=taskProgress(tape.steps,step.number)
+  if(plan){
+    const labels={ok:'已执行',failed:'未通过',pending:'待执行',rejected:'被拒绝',cancelled:'未执行'}
+    const state={done:'已完成',review:'需复核',cancelled:'已停止',running:'执行中',paused:'已暂停'}
+    const cursor=plan.items.filter(item=>item.step!=null).length
+    panel+=`<section class="cw-task-history"><h3>任务清单 · ${cursor} / ${plan.items.length}</h3><p>${state[plan.state]}</p><ol>${plan.items.map(t=>`<li ${t.step===step.number?'aria-current="step"':''}><span>${esc(labels[t.state])}</span> ${t.step==null?esc(t.title):`<button data-go="${t.step}">${esc(t.title)}</button>`}</li>`).join('')}</ol></section>`
+  }
   if(lesson.steps?.length)panel+=`<section><h3>观察与思考</h3><p>${esc(lesson.goal)}</p><ol>${lesson.steps.map(s=>'<li>'+esc(s)+'</li>').join('')}</ol></section>`
   $('.cw-body').innerHTML=panel
+  if(sample!=null&&solution?.wave?.[sample]){
+    const slider=$('.cw-body [data-sample]')
+    slider.value=sample
+    selectSample($('.cw-body'),slider,solution)
+  }
   $('.cw-body').scrollTop=0
+  const currentTask=$('.cw-task-history [aria-current]')
+  if(currentTask)currentTask.parentElement.scrollTop=Math.max(0,currentTask.offsetTop-48)
  }
  function choose(i,step){
   player?.dispose();current=i;({tape,lesson}=cases[i])
-  hidden=new Set();spread=0;picked=null;view.fit()
+  hidden=new Set();spread=0;picked=null;sheet='';view.fit()
   for(const b of all('[data-case]'))b.setAttribute('aria-pressed',String(Number(b.dataset.case)===i))
   $('.cw-eyebrow').textContent=cases.length>1?'实验 '+short(i+1)+' / '+short(cases.length):lesson.topic
   $('h1').textContent=lesson.title;$('h1').title=lesson.goal
@@ -180,7 +221,7 @@ export function review(host,cases,options={}){
       }
       return v
     },
-    show:(n,v)=>{state=v;picked=null;$('.cw-screen').style.visibility='';paint()},
+    show:(n,v)=>{state=v;picked=null;sample=null;$('.cw-screen').style.visibility='';paint()},
     clear:()=>{reader?.cancel();view.clear()},select:showSelection,
     animate:async(n,signal)=>{
       const pair=reader?(await reader.load(n)).tape:tape
@@ -211,12 +252,20 @@ export function review(host,cases,options={}){
   }
   if(d.layer!=null){const i=Number(d.layer);if(hidden.has(i))hidden.delete(i);else hidden.add(i);paint()}
   if(d.net!=null){picked={...picked,net:d.net};paint()}
+  if(d.action==='csv'&&state?.measurement?.solution?.wave?.length)download('trace-'+state.measurement.number+'.csv',waveCSV(state.measurement.solution),'text/csv')
   if(d.action)({next:()=>player.next(),back:()=>player.back(),replay:()=>player.replay(),save:()=>options.save?options.save():download(lesson.key+'-steps.json',JSON.stringify(tape)),in:()=>view.zoom(1.2),out:()=>view.zoom(1/1.2),fit:()=>view.fit()})[d.action]?.()
  })
  listen($('.cw-jump'),'submit',e=>{e.preventDefault();player.jump($('.cw-jump input').valueAsNumber)})
  listen($('.cw-index-tools select'),'change',list)
- listen($('.cw-body'),'input',e=>{if(state?.measurement?.solution&&e.target.hasAttribute('data-sample'))selectSample($('.cw-body'),e.target,state.measurement.solution,view)})
- listen($('.cw-layers'),'input',e=>{if(state){spread=e.target.valueAsNumber;view.update(state.project,{explode:spread})}})
+ listen($('.cw-body'),'input',e=>{
+  if(state?.measurement?.solution&&e.target.hasAttribute('data-sample')){
+   sample=e.target.valueAsNumber
+   const point=selectSample($('.cw-body'),e.target,state.measurement.solution,view)
+   $('.cw-readings').textContent=readingLabel(point)
+  }
+ })
+ listen($('.cw-layers'),'input',e=>{if(state&&e.target.type==='range'){spread=e.target.valueAsNumber;view.update(state.project,{explode:spread})}})
+ listen($('.cw-layers'),'change',e=>{if(state&&e.target.hasAttribute('data-sheet')){sheet=e.target.value;picked=null;view.clear();view.fit();paint()}})
  listen(host,'keydown',e=>{
   if(e.target.matches('input,select,textarea')||e.altKey||e.ctrlKey||e.metaKey)return
   if(e.key==='Escape'&&host.classList.contains('is-focus')){host.classList.remove('is-focus');paint();return}

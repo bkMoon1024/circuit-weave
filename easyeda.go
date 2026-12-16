@@ -111,6 +111,12 @@ func (d *Document) easy(b []byte) error {
 				part.Sch.Y += float64(k) * 220
 				d.Project.Parts = append(d.Project.Parts, part)
 			}
+			for _, wire := range sub.Project.Wires {
+				for j := range wire.Points {
+					wire.Points[j].Y += float64(k) * 220
+				}
+				d.Project.Wires = append(d.Project.Wires, wire)
+			}
 			for _, w := range sub.Warnings {
 				d.warn(w)
 			}
@@ -146,9 +152,13 @@ func (d *Document) readEasy(j easySource, board bool) error {
 			}
 		}
 		for _, s := range j.Shape {
-			if strings.HasPrefix(s, "TRACK~") {
+			if strings.HasPrefix(s, "TRACK~") || strings.HasPrefix(s, "COPPERAREA~") || strings.HasPrefix(s, "ARC~") || strings.HasPrefix(s, "SOLIDREGION~") {
 				a := fields(strings.Split(s, "~"))
-				id, _ := strconv.Atoi(a.at(2))
+				index := 2
+				if a.at(0) == "SOLIDREGION" {
+					index = 1
+				}
+				id, _ := strconv.Atoi(a.at(index))
 				if id >= 21 && id <= 50 {
 					n = max(n, id-18)
 				}
@@ -216,8 +226,51 @@ func (d *Document) readEasy(j easySource, board bool) error {
 					return e
 				}
 				p.Parts = append(p.Parts, c)
-			case "COPPERAREA", "SOLIDREGION", "ARC":
-				return fmt.Errorf("%s 需要独立几何转换，未静默丢弃", cmd)
+			case "ARC":
+				pts, e := vectorPath(a.at(4), false)
+				if e != nil {
+					return e
+				}
+				width := round(a.n(1) * easyUnit)
+				switch a.at(2) {
+				case "10":
+					for j := 1; j < len(pts); j++ {
+						edges = append(edges, edge{pts[j-1], pts[j]})
+					}
+				case "3", "4":
+					p.Silk = append(p.Silk, Mark{Points: pts, Width: width, Bottom: a.at(2) == "4"})
+				default:
+					index := layerIndex(a.at(2), len(p.Layers))
+					if index < 0 {
+						d.warn("非铜层弧线已略过")
+						continue
+					}
+					p.Tracks = append(p.Tracks, Track{p.NextID("T"), a.at(3), index, width, pts, a.at(7) == "1"})
+				}
+				d.warn("弧线已离散化")
+			case "COPPERAREA", "SOLIDREGION":
+				i := 2
+				if cmd == "SOLIDREGION" {
+					i = 1
+				}
+				pts, e := vectorPath(a.at(i+2), true)
+				if e != nil {
+					return e
+				}
+				if a.at(i) == "10" || cmd == "SOLIDREGION" && a.at(4) == "npth" {
+					polys = append(polys, pts)
+					continue
+				}
+				l := layerIndex(a.at(i), len(p.Layers))
+				if l < 0 {
+					d.warn("非铜层实心区域未导入")
+					continue
+				}
+				if cmd == "SOLIDREGION" && a.at(4) != "solid" {
+					return errors.New("不支持的实心区域类型")
+				}
+				p.Zones = append(p.Zones, Zone{p.NextID("Z"), a.at(i + 1), l, pts, false})
+				d.warn("已保存铜区轮廓，填充和热焊盘需在源工具重算")
 			default:
 				d.warn("未导入 PCB 图元 " + cmd)
 			}
@@ -322,6 +375,9 @@ func (d *Document) easyPart(raw string, board bool) (Part, error) {
 				pos.X = -pos.X
 			}
 			pin := Pin{Num: t.at(8), Net: t.at(7), Offset: pos, Width: round(t.n(4) * easyUnit), Height: round(t.n(5) * easyUnit), Shape: shape}
+			if t.at(11) != "" {
+				pin.Angle = (int(math.Round(t.n(11))) - rot) % 360
+			}
 			if t.at(9) != "" {
 				pin.Hole = round(t.n(9) * 2 * easyUnit)
 			}
@@ -343,6 +399,15 @@ func (d *Document) easyPart(raw string, board bool) (Part, error) {
 	c := imported(id, attrs["CWKind"], label, attrs["package"], at)
 	c.Pins = pins
 	if board {
+		c.Pins = nil
+		for _, pin := range pins {
+			if pin.Num == "MP" && pin.Net == "" {
+				pin.NC = true
+			}
+			if e := c.addPad(pin); e != nil {
+				return c, e
+			}
+		}
 		c.Bottom = a.at(7) == "2"
 		c.Angle = rot
 		c.Locked = a.at(10) == "1"
@@ -364,5 +429,5 @@ func (d *Document) easyPart(raw string, board bool) (Part, error) {
 			c.Pins[i].Num = pin.Num
 		}
 	}
-	return c, nil
+	return c, c.loadPorts(attrs["CWPorts"])
 }

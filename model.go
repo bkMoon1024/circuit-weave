@@ -71,34 +71,41 @@ type Rules struct {
 	Drill     float64 `json:"drill"`
 }
 type Pin struct {
-	Num    string  `json:"num"`
-	Name   string  `json:"name,omitempty"`
-	Net    string  `json:"net,omitempty"`
-	NC     bool    `json:"nc,omitempty"`
-	Offset Point   `json:"offset"`
-	Symbol Point   `json:"symbol"`
-	Width  float64 `json:"width"`
-	Height float64 `json:"height"`
-	Hole   float64 `json:"hole,omitempty"`
-	Shape  string  `json:"shape,omitempty"`
+	Angle      int     `json:"angle,omitempty"`
+	Slot       float64 `json:"slot,omitempty"`
+	Mechanical bool    `json:"mechanical,omitempty"`
+	Num        string  `json:"num"`
+	Name       string  `json:"name,omitempty"`
+	Net        string  `json:"net,omitempty"`
+	NC         bool    `json:"nc,omitempty"`
+	Offset     Point   `json:"offset"`
+	Symbol     Point   `json:"symbol"`
+	Width      float64 `json:"width"`
+	Height     float64 `json:"height"`
+	Hole       float64 `json:"hole,omitempty"`
+	Shape      string  `json:"shape,omitempty"`
 }
 type Part struct {
-	Silk      []Mark  `json:"silk,omitempty"`
-	ID        string  `json:"id"`
-	Kind      string  `json:"kind"`
-	Label     string  `json:"label"`
-	Value     float64 `json:"value"`
-	Footprint string  `json:"footprint"`
-	At        Point   `json:"at"`
-	Sch       Point   `json:"sch"`
-	Angle     int     `json:"angle"`
-	SchAngle  int     `json:"schAngle"`
-	Bottom    bool    `json:"bottom,omitempty"`
-	Locked    bool    `json:"locked,omitempty"`
-	Pins      []Pin   `json:"pins"`
-	Sheet     string  `json:"sheet,omitempty"`
-	Model     string  `json:"model,omitempty"`
-	DNP       bool    `json:"dnp,omitempty"`
+	Glyph     []Mark         `json:"glyph,omitempty"`
+	Ports     []string       `json:"ports,omitempty"`
+	Lands     []Pin          `json:"lands,omitempty"`
+	Units     []UnitPosition `json:"units,omitempty"`
+	Silk      []Mark         `json:"silk,omitempty"`
+	ID        string         `json:"id"`
+	Kind      string         `json:"kind"`
+	Label     string         `json:"label"`
+	Value     float64        `json:"value"`
+	Footprint string         `json:"footprint"`
+	At        Point          `json:"at"`
+	Sch       Point          `json:"sch"`
+	Angle     int            `json:"angle"`
+	SchAngle  int            `json:"schAngle"`
+	Bottom    bool           `json:"bottom,omitempty"`
+	Locked    bool           `json:"locked,omitempty"`
+	Pins      []Pin          `json:"pins"`
+	Sheet     string         `json:"sheet,omitempty"`
+	Model     string         `json:"model,omitempty"`
+	DNP       bool           `json:"dnp,omitempty"`
 }
 
 func (p Part) Pad(pin Pin) Point {
@@ -143,6 +150,7 @@ type Via struct {
 	Locked bool    `json:"locked,omitempty"`
 }
 type Wire struct {
+	Named  bool    `json:"named,omitempty"`
 	From   string  `json:"from"`
 	To     string  `json:"to"`
 	Points []Point `json:"points,omitempty"`
@@ -155,6 +163,7 @@ type Zone struct {
 	Keepout bool    `json:"keepout,omitempty"`
 }
 type Project struct {
+	Fills   []Fill    `json:"fills,omitempty"`
 	Silk    []Mark    `json:"silk,omitempty"`
 	Version int       `json:"version"`
 	Title   string    `json:"title"`
@@ -210,13 +219,29 @@ func (p Project) Pin(ref string) *Pin {
 	}
 	return nil
 }
+func (part Part) Clone() Part {
+	q := part
+	q.Ports = slices.Clone(part.Ports)
+	q.Pins = slices.Clone(part.Pins)
+	q.Silk = cloneMarks(part.Silk)
+	q.Glyph = cloneMarks(part.Glyph)
+	q.Lands = slices.Clone(part.Lands)
+	q.Units = slices.Clone(part.Units)
+	for j := range q.Units {
+		q.Units[j].Pins = slices.Clone(part.Units[j].Pins)
+	}
+	return q
+}
 func (p Project) Clone() Project {
 	q := p
+	q.Fills = slices.Clone(p.Fills)
+	for i := range q.Fills {
+		q.Fills[i].Spans = slices.Clone(p.Fills[i].Spans)
+	}
 	q.Silk = cloneMarks(p.Silk)
 	q.Parts = slices.Clone(p.Parts)
-	for i := range q.Parts {
-		q.Parts[i].Pins = slices.Clone(p.Parts[i].Pins)
-		q.Parts[i].Silk = cloneMarks(p.Parts[i].Silk)
+	for i := range p.Parts {
+		q.Parts[i] = p.Parts[i].Clone()
 	}
 	q.Layers = slices.Clone(p.Layers)
 	q.Outline = slices.Clone(p.Outline)
@@ -285,6 +310,9 @@ func validatePoints(pts []Point, minN int) bool {
 	}
 	return true
 }
+func validPad(pin Pin) bool {
+	return pin.Offset.valid() && pin.Symbol.valid() && positive(pin.Width) && positive(pin.Height) && pin.Hole >= 0 && pin.Hole <= max(pin.Width, pin.Height)+1e-6 && pin.Slot >= 0 && pin.Slot <= max(pin.Width, pin.Height)+1e-6 && pin.Angle >= -360 && pin.Angle <= 360 && textOK(pin.Shape, 32)
+}
 func (p Project) Validate() error {
 	if p.Version != Version || !textOK(p.Title, 300) || strings.TrimSpace(p.Title) == "" {
 		return errors.New("invalid project header")
@@ -337,15 +365,35 @@ func (p Project) Validate() error {
 	count := 0
 	endpoints := map[string]string{}
 	for _, part := range p.Parts {
+		if len(part.Lands) > 4096 || len(part.Units) > 256 {
+			return errors.New("excessive footprint complexity")
+		}
+		for _, x := range part.Lands {
+			if x.Net != "" || x.NC || part.Pin(x.Num) == nil || !validPad(x) {
+				return fmt.Errorf("invalid extra pad for %s.%s", part.ID, x.Num)
+			}
+			count++
+		}
+		for _, u := range part.Units {
+			if !u.Offset.valid() || !textOK(u.Unit, 64) || len(u.Pins) > 2048 {
+				return errors.New("invalid symbol unit")
+			}
+		}
+		if !part.portsValid() {
+			return fmt.Errorf("invalid port mapping on %s", part.ID)
+		}
 		if !validMarks(part.Silk) {
 			return fmt.Errorf("%s invalid silkscreen", part.ID)
+		}
+		if !validMarks(part.Glyph) {
+			return fmt.Errorf("%s invalid schematic strokes", part.ID)
 		}
 		if !register(part.ID) || !part.At.valid() || !part.Sch.valid() || !finite(part.Value) || math.Abs(part.Value) > 1e16 || len(part.Pins) < 1 || len(part.Pins) > 2048 || !textOK(part.Label, 256) || !textOK(part.Footprint, 256) || !textOK(part.Kind, 64) || part.Kind == "" || !textOK(part.Model, 256) || !textOK(part.Sheet, 256) || part.Angle > 360000 || part.Angle < -360000 || part.SchAngle > 360000 || part.SchAngle < -360000 {
 			return fmt.Errorf("invalid or duplicate part %q", part.ID)
 		}
 		for _, pin := range part.Pins {
 			ref := part.ID + "." + pin.Num
-			if _, ok := endpoints[ref]; ok || !textOK(pin.Num, 64) || pin.Num == "" || !textOK(pin.Net, 256) || !textOK(pin.Name, 256) || !pin.Offset.valid() || !pin.Symbol.valid() || !positive(pin.Width) || !positive(pin.Height) || !(pin.Hole >= 0 && pin.Hole <= min(pin.Width, pin.Height)) || pin.NC && pin.Net != "" {
+			if _, ok := endpoints[ref]; ok || !textOK(pin.Num, 64) || pin.Num == "" || !textOK(pin.Net, 256) || !textOK(pin.Name, 256) || !validPad(pin) || pin.NC && pin.Net != "" {
 				return fmt.Errorf("invalid pad %s", ref)
 			}
 			endpoints[ref] = pin.Net
@@ -370,10 +418,13 @@ func (p Project) Validate() error {
 		count += len(z.Points)
 	}
 	for _, w := range p.Wires {
-		if endpoints[w.From] == "" || endpoints[w.From] != endpoints[w.To] || w.From == w.To || !validatePoints(w.Points, 0) {
+		if w.Named && len(w.Points) > 0 || endpoints[w.From] == "" || endpoints[w.From] != endpoints[w.To] || w.From == w.To || !validatePoints(w.Points, 0) {
 			return errors.New("invalid wire")
 		}
 		count += len(w.Points)
+	}
+	if err := p.validateFills(); err != nil {
+		return err
 	}
 	if count > 100000 {
 		return errors.New("too many points")

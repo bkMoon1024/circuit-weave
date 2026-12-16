@@ -1,6 +1,6 @@
 # Circuit Weave
 
-Circuit Weave is an embeddable circuit editor and step-by-step teaching toolkit. The Go package and CLI operate on the same project model as the browser renderer. Seven original examples include a switched LED, a four-layer board, an RC step response, a voltage divider, an XOR experiment, an eight-channel indicator board and a 555 oscillator.
+Circuit Weave is an embeddable circuit editor and step-by-step teaching toolkit. The Go package and CLI operate on the same project model as the browser renderer. Eight original examples include a switched LED, a four-layer board, an RC step response, a voltage divider, an XOR experiment, an eight-channel indicator board, a 555 oscillator and a clock divider.
 
 ## Try it
 
@@ -45,15 +45,24 @@ node web/wasm.test.mjs "$(go env GOROOT)/lib/wasm/wasm_exec.js" weave.wasm ./wea
 
 After loading `wasm_exec.js`, import `start` from `web/wasm.mjs` and call `const engine = await start('/weave.wasm')`. Use `engine('example', {example:'bank'})`, `engine('inspect', {project})`, `engine('apply', {project,command})` and `engine('simulate', {project,stimulus})`. Call `engine.close()` to release the instance. The optional trigger accepts `{edge:'rising',level:3}` or a falling edge. Waveform navigation reads captured samples independently of step navigation.
 
+## Components, reconstruction and routing
+
+- `Library()` describes 27 teaching families. `Pack(part, source, license)` removes project identity and nets. The [component file schema](schema/package-v1.json) covers the JSON structure. `Package.Instantiate` also verifies geometry, port references, numeric limits and UTF-8 byte limits. A source and a license statement are required. Only distribute drawings you are allowed to share.
+- A logical pin may have multiple physical landings. `Part.Pads()` returns all of them. `bind` maps a component to a supported behavioral model with an ordered list of pin numbers. Custom symbols and footprints remain editable without a model.
+- `Reconstruct(project, bom)` preserves declared pin membership, groups symbols, routes orthogonal schematic connections and identifies missing information. `project.DiagramCommands(result.Project)` produces individual placement and graphical wire commands. A `wire` can only draw a net that already exists. Use `connect` to change logical connectivity. Ambiguous or dense connections can be drawn with paired net labels.
+- `Optimize(project, preferVias)` tests candidate layouts and routes and rejects candidates that fail the implemented design checks. It handles small designs up to 80 components and 128 nets with further geometry limits. `refill` recomputes a teaching approximation of zone copper with keepouts and clearance. Board edits invalidate affected fills.
+- A transient `Stimulus` may select up to four voltage channels including the primary probe. Use `channels` for the additional network names. `web/review.mjs` exports `readSample` and `waveCSV`. Measurements respect an optional rising or falling threshold. D and T flip-flops start low and use rising clock edges with active-high reset.
+- The Wasm adapter also exposes `reconstruct`, `optimize`, `pack` and `instantiate`. See [the integration test](web/wasm.test.mjs) for request examples. Playback uses saved states and can show recorded task lists without executing any tool.
+
 ## Compatibility and limits
 
 | Input | Coverage |
 |---|---|
-| KiCad | Modern S-expression PCB, flat schematic, footprint and symbol library subsets. Schematic exports use embedded symbols and net labels. PCB exports use the 2024 schema. |
-| EasyEDA Standard | Source JSON board and schematic subsets, including common library, pad, track, via, wire and label records. ZIP input accepts a matched board and schematic. |
+| KiCad | Modern S-expression PCB, schematic, footprint and symbol library subsets. A ZIP may contain a root schematic, its relative subsheets and a matching board. Local names are scoped to the instance. Repeated sheets need instance references. Exports flatten the schematic into one drawing with embedded symbols, wires and labels. PCB exports use the 2024 schema. |
+| EasyEDA Standard | Standard edition source JSON, including common library, pad, track, via, arc, copper area, wire and label records. ZIP input accepts a matched board and schematic. Professional edition files are excluded. |
 | Teaching simulation | Finite switch resistances, fixed diode drops, lumped passives, clock and sine sources, idealized logic, threshold-based timer and simplified active devices. Physical mode checks connectivity first. |
 
-The importer reports losses and rejects unsupported electrical structures where detected. Hierarchical KiCad sheets, repeated pads, arbitrary manufacturer libraries and advanced copper pours require additional mapping or review. Do not use a generated file for fabrication without reopening and checking it in the target EDA. Procedural 3D shapes are teaching approximations. The solver does not model arbitrary firmware or vendor-specific silicon.
+The importer reports losses and rejects unsupported electrical structures where detected. KiCad hierarchy import is limited to 64 expanded instances, 16 levels and local archive members. Buses, unsupported sheet references and conflicting global nets require resolution in the source editor. Pinless artwork is reported and omitted. Arbitrary manufacturer libraries and production copper pours need additional review. Do not use a generated file for fabrication without reopening and checking it in the target EDA. Procedural 3D shapes are teaching approximations. The solver does not model arbitrary firmware or vendor-specific silicon.
 
 ## Test
 
@@ -61,9 +70,11 @@ The importer reports losses and rejects unsupported electrical structures where 
 go test -count=1 ./...
 go vet ./...
 node --test web/playback.test.mjs web/mesh.test.mjs web/measure.test.mjs web/indexed.test.mjs web/pcb.test.mjs
-KICAD_CLI=/path/to/kicad-cli go test -run TestKiCadCLI -count=1
+KICAD_CLI=/path/to/kicad-cli go test -run 'TestKiCadCLI|TestEasyEDAIndependentReader' -count=1
+KICAD_DEMOS=/path/to/kicad/demos go test -run TestVendorSamples -count=1
+KICAD_SHEETS=/path/to/schematic-fixtures go test -run TestVendorSheetNetlists -count=1
 ```
 
-The optional KiCad suite reopens each example, verifies error-level ERC and DRC and compares the independently exported pin sets. The EasyEDA round-trip suite checks internal consistency. Compatibility with every version of the vendor editor is not implied.
+The optional KiCad suite reopens both source and reconstructed examples, runs error-level ERC and DRC and compares the independently exported pin sets. KiCad 10 can independently import the generated EasyEDA Standard PCB files. This does not verify the vendor editor. For a hierarchy fixture, put each root and its local child drawings in a separate directory with a reference `.net` generated by `kicad-cli sch export netlist`. Vendor examples stay outside this repository.
 
 Source specifications include [KiCad file formats](https://dev-docs.kicad.org/en/file-formats/) and [EasyEDA Standard](https://docs.easyeda.com/en/DocumentFormat/EasyEDA-Format-Standard/). See [LICENSE](LICENSE) for Apache-2.0 terms.

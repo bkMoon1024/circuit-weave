@@ -23,6 +23,7 @@ func Lessons() []Lesson {
 		{"logic", "两只开关的异或逻辑", "数字电路", "组合两个输入，按真值表核对输出。", []string{"观察两只开关都断开时的灯。", "分别闭合其中一只。", "同时闭合，再对比与门和或门行为。"}, "OUT"},
 		{"bank", "八路输入状态指示板", "多通道 PCB", "沿顶层信号线和底层地线检查八路独立开关，比较各支路电流。", []string{"从 SW3 的第二脚沿顶层追踪到 R3 和 D3。", "只显示底层，检查八个阴极和输入端的回路。", "组合不同的开关，核对电源总电流与各支路电流之和。"}, "LED3"},
 		{"timer", "NE555 闪烁节拍", "定时器与波形", "测量充放电时间，比较 RC 参数对振荡频率的影响。", []string{"追踪 2、6 脚共用的定时节点。", "在 OUT 波形上测量相邻上升沿的间隔。", "增大 R2，比较周期和占空比。"}, "OUT"},
+		{"clockdiv", "T 触发器的时钟二分频", "触发器与双通道波形", "比较 100 Hz 时钟和 T 触发器输出，观察每个上升沿的翻转。", []string{"在测量设置中同时选择 CLK 和 OUT。", "移动采样点，找到输入的四个上升沿。", "比较相邻两次输出上升沿之间的时间。"}, "OUT"},
 	}
 }
 func Example(key string) Project {
@@ -81,6 +82,13 @@ func Example(key string) Project {
 			add("pin", "TP"+ch, 0, x+2.75, 31, 0, "IN"+ch)
 		}
 		p.Rules.Width = .42
+	case "clockdiv":
+		p.Outline = Rect(0, 0, 74, 44)
+		add("source", "V1", 5, 9, 10, 90, "VCC GND")
+		add("clock", "V2", 100, 9, 32, 90, "CLK GND")
+		add("tff", "U1", 0, 32, 21, 0, "VCC CLK GND OUT GND")
+		add("resistor", "R1", 330, 50, 20, 0, "OUT LED")
+		add("led", "D1", 2, 65, 25, 90, "LED GND")
 	case "logic":
 		p.Outline = Rect(0, 0, 80, 46)
 		add("source", "V1", 5, 8, 23, 90, "VCC GND")

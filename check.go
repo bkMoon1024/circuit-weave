@@ -35,8 +35,9 @@ func (r *Report) add(code, id, msg, sev string, pt Point) {
 func canonical(p Project) map[string]string {
 	out := map[string]string{}
 	for _, refs := range p.Nets() {
+		partition := strings.Join(refs, " ")
 		for _, ref := range refs {
-			out[ref] = strings.Join(refs, " ")
+			out[ref] = partition
 		}
 	}
 	for _, part := range p.Parts {
@@ -134,7 +135,7 @@ func (p Project) copper() []copper {
 	out := []copper{}
 	n := len(p.Layers)
 	for _, part := range p.Parts {
-		for _, pin := range part.Pins {
+		for _, pin := range part.Pads() {
 			a := part.Pad(pin)
 			start, end := part.Side(n), part.Side(n)
 			if pin.Hole > 0 {
@@ -143,6 +144,9 @@ func (p Project) copper() []copper {
 			}
 			out = append(out, copper{part.ID + "." + pin.Num, pin.Net, a, a, max(pin.Width, pin.Height) / 2, start, end, true})
 		}
+	}
+	for _, f := range p.Fills {
+		out = append(out, f.lines()...)
 	}
 	for _, v := range p.Vias {
 		out = append(out, copper{v.ID, v.Net, v.At, v.At, v.Width / 2, v.Start, v.End, false})
@@ -199,7 +203,7 @@ func Check(p Project) Report {
 		if !p.contains(part.At) {
 			r.add("outline", part.ID, "器件中心超出板框", "error", part.At)
 		}
-		if _, ok := FamilyOf(part.Kind); !ok {
+		if family, ok := FamilyOf(part.Kind); !ok || family.Behavior != part.Model || len(family.Pins) != len(part.Pins) {
 			r.add("model", part.ID, "缺少可验证的行为模型", "warning", part.At)
 		}
 		for _, pin := range part.Pins {
@@ -222,7 +226,7 @@ func Check(p Project) Report {
 		}
 	}
 	for _, zone := range p.Zones {
-		if !zone.Keepout {
+		if !zone.Keepout && !p.filled(zone.ID) {
 			r.add("zone", zone.ID, "区域边界已保留，整面铜连接需在源工具复核", "warning", zone.Points[0])
 		}
 	}
@@ -239,7 +243,9 @@ func Check(p Project) Report {
 	}
 	pairs := 0
 	for i, c := range objects {
-		r.Length += c.a.Distance(c.b)
+		if !p.filled(c.id) {
+			r.Length += c.a.Distance(c.b)
+		}
 		if !p.freeEdge(c) {
 			r.add("edge", c.id, "铜箔越界或侵入禁布区", "error", c.a)
 		}

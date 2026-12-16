@@ -16,7 +16,7 @@ func easyPairs(pts []Point) string {
 	}
 	return strings.Join(a, " ")
 }
-func writeEasy(p Project, board bool) ([]byte, error) {
+func writeEasy(p Project, board bool, lines []diagramLine) ([]byte, error) {
 	bad := func(s string) bool {
 		return strings.ContainsAny(s, "~`\n\r") || strings.Contains(s, "^^") || strings.Contains(s, "#@$")
 	}
@@ -44,7 +44,7 @@ func writeEasy(p Project, board bool) ([]byte, error) {
 			}
 		}
 		x, y := easy(at.X), easy(at.Y)
-		attrs := "package`" + part.Footprint + "`CWKind`" + part.Kind + "`Prefix`" + part.ID + "`Value`" + part.Label
+		attrs := "package`" + part.Footprint + "`CWKind`" + part.Kind + "`Prefix`" + part.ID + "`Value`" + part.Label + "`CWPorts`" + part.portString()
 		sub := []string{fmt.Sprintf("LIB~%s~%s~%s~%d~~%s~%s~~~0~", x, y, attrs, rot, id(), side)}
 		if board {
 			for _, m := range part.Silk {
@@ -71,11 +71,18 @@ func writeEasy(p Project, board bool) ([]byte, error) {
 			a, b := at.Add(Point{-4, -2.54}), at.Add(Point{4, 2.54})
 			sub = append(sub, fmt.Sprintf("PL~%s~#245766~1~0~none~%s~0", easyPairs([]Point{a, {b.X, a.Y}, b, {a.X, b.Y}, a}), id()))
 		}
-		for _, pin := range part.Pins {
+		pins := part.Pins
+		if board {
+			pins = part.Pads()
+		}
+		for _, pin := range pins {
 			if bad(pin.Net + pin.Num + pin.Name) {
 				return nil, errors.New("unsupported EasyEDA pin delimiter")
 			}
 			if board {
+				if pin.Slot > 0 || pin.Mechanical {
+					return nil, errors.New("长圆孔及非金属化孔需先在源工具复核")
+				}
 				pt := part.Pad(pin)
 				l := side
 				if pin.Hole > 0 {
@@ -87,7 +94,7 @@ func writeEasy(p Project, board bool) ([]byte, error) {
 				} else if pin.Shape == "oval" {
 					shp = "OVAL"
 				}
-				sub = append(sub, fmt.Sprintf("PAD~%s~%s~%s~%s~%s~%s~%s~%s~%s~~%d~%s~0~~Y~0~~~%s,%s", shp, easy(pt.X), easy(pt.Y), easy(pin.Width), easy(pin.Height), l, pin.Net, pin.Num, easy(pin.Hole/2), rot, id(), easy(pt.X), easy(pt.Y)))
+				sub = append(sub, fmt.Sprintf("PAD~%s~%s~%s~%s~%s~%s~%s~%s~%s~~%d~%s~0~~Y~0~~~%s,%s", shp, easy(pt.X), easy(pt.Y), easy(pin.Width), easy(pin.Height), l, pin.Net, pin.Num, easy(pin.Hole/2), rot+pin.Angle, id(), easy(pt.X), easy(pt.Y)))
 			} else {
 				pt := part.Terminal(pin)
 				u, v := easy(pt.X), easy(pt.Y)
@@ -124,8 +131,11 @@ func writeEasy(p Project, board bool) ([]byte, error) {
 			}
 			shapes = append(shapes, rec)
 		}
-		if len(p.Zones) > 0 {
-			return nil, errors.New("当前嘉立创标准版导出不支持铺铜和禁布区")
+		for i, z := range p.Zones {
+			if z.Keepout || bad(z.Net) || !validPolygon(z.Points) {
+				return nil, errors.New("嘉立创标准版导出不支持此禁布区或复合轮廓")
+			}
+			shapes = append(shapes, fmt.Sprintf("COPPERAREA~%s~%d~%s~%s~%s~solid~%s~spoke~none~~0~~%d~1~1~1~yes~0", easy(p.Rules.Width), easyLayer(z.Layer, len(p.Layers)), z.Net, writePath(z.Points), easy(p.Rules.Clearance), id(), i+1))
 		}
 		layers := []string{"1~TopLayer~#FF0000~true~true~true~", "2~BottomLayer~#0000FF~true~false~true~", "3~TopSilkLayer~#FFCC00~true~false~true~", "4~BottomSilkLayer~#66CC33~true~false~true~", "10~BoardOutLine~#FF00FF~true~false~true~", "11~Multi-Layer~#999999~true~false~true~"}
 		for i := 1; i < len(p.Layers)-1; i++ {
@@ -151,6 +161,9 @@ func writeEasy(p Project, board bool) ([]byte, error) {
 			}
 			shapes = append(shapes, fmt.Sprintf("VIA~%s~%s~%s~%s~%s~%s~0", easy(v.At.X), easy(v.At.Y), easy(v.Width), v.Net, easy(v.Hole/2), id()))
 		}
+	}
+	for _, l := range lines {
+		shapes = append(shapes, fmt.Sprintf("W~%s~#008800~1~0~none~%s~0", easyPairs([]Point{l.a, l.b}), id()))
 	}
 	doc["shape"] = shapes
 	return json.MarshalIndent(doc, "", "  ")

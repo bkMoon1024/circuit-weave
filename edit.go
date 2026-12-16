@@ -9,26 +9,30 @@ import (
 )
 
 type Command struct {
-	Op     string  `json:"op"`
-	ID     string  `json:"id,omitempty"`
-	Part   Part    `json:"part,omitempty"`
-	At     Point   `json:"at"`
-	View   string  `json:"view,omitempty"`
-	Angle  int     `json:"angle,omitempty"`
-	Value  float64 `json:"value,omitempty"`
-	Label  string  `json:"label,omitempty"`
-	On     bool    `json:"on,omitempty"`
-	From   string  `json:"from,omitempty"`
-	To     string  `json:"to,omitempty"`
-	Net    string  `json:"net,omitempty"`
-	Points []Point `json:"points,omitempty"`
-	Layer  int     `json:"layer,omitempty"`
-	Width  float64 `json:"width,omitempty"`
-	Hole   float64 `json:"hole,omitempty"`
-	Start  int     `json:"start,omitempty"`
-	End    int     `json:"end,omitempty"`
-	Layers []Layer `json:"layers,omitempty"`
-	Rules  *Rules  `json:"rules,omitempty"`
+	Tasks  []string `json:"tasks,omitempty"`
+	Sheet  string   `json:"sheet,omitempty"`
+	Named  bool     `json:"named,omitempty"`
+	Ports  []string `json:"ports,omitempty"`
+	Op     string   `json:"op"`
+	ID     string   `json:"id,omitempty"`
+	Part   Part     `json:"part,omitempty"`
+	At     Point    `json:"at"`
+	View   string   `json:"view,omitempty"`
+	Angle  int      `json:"angle,omitempty"`
+	Value  float64  `json:"value,omitempty"`
+	Label  string   `json:"label,omitempty"`
+	On     bool     `json:"on,omitempty"`
+	From   string   `json:"from,omitempty"`
+	To     string   `json:"to,omitempty"`
+	Net    string   `json:"net,omitempty"`
+	Points []Point  `json:"points,omitempty"`
+	Layer  int      `json:"layer,omitempty"`
+	Width  float64  `json:"width,omitempty"`
+	Hole   float64  `json:"hole,omitempty"`
+	Start  int      `json:"start,omitempty"`
+	End    int      `json:"end,omitempty"`
+	Layers []Layer  `json:"layers,omitempty"`
+	Rules  *Rules   `json:"rules,omitempty"`
 }
 
 func (p Project) NextID(prefix string) string {
@@ -117,11 +121,12 @@ func (p *Project) rename(old, new string) error {
 }
 func (p *Project) edit(c Command) error {
 	obj := p.Part(c.ID)
+	if !slices.Contains([]string{"set", "bind", "lock", "rename-part", "schematic", "wire", "refill"}, c.Op) && !(c.View == "sch" && (c.Op == "move" || c.Op == "rotate")) {
+		p.Fills = nil
+	}
 	switch c.Op {
 	case "place":
-		part := c.Part
-		part.Pins = slices.Clone(part.Pins)
-		part.Silk = cloneMarks(part.Silk)
+		part := c.Part.Clone()
 		if part.ID == "" {
 			f, ok := FamilyOf(part.Kind)
 			if !ok {
@@ -131,6 +136,11 @@ func (p *Project) edit(c Command) error {
 		}
 		if len(part.Pins) == 0 {
 			part = Make(part.Kind, part.ID, c.At)
+		}
+		if c.View == "sch" {
+			if err := p.placeFromSheet(&part, c.At, c.Sheet); err != nil {
+				return err
+			}
 		}
 		if !p.contains(part.At) || p.Layers[part.Side(len(p.Layers))].Locked {
 			return errors.New("cannot place here")
@@ -147,6 +157,7 @@ func (p *Project) edit(c Command) error {
 		if obj.Locked || c.View != "sch" && p.Layers[obj.Side(len(p.Layers))].Locked {
 			return errors.New("locked component")
 		}
+		before := *obj
 		switch c.Op {
 		case "move":
 			if c.View == "sch" {
@@ -171,11 +182,17 @@ func (p *Project) edit(c Command) error {
 			if !finite(c.Value) || c.Value < 0 && obj.Kind != "source" || c.Value == 0 && slices.Contains([]string{"resistor", "pot", "capacitor", "inductor", "clock", "sine"}, obj.Kind) {
 				return errors.New("invalid component value")
 			}
+			if f, ok := FamilyOf(obj.Kind); ok {
+				obj.Model = f.Behavior
+			}
 			obj.Value = c.Value
 			obj.Label = c.Label
 			if obj.Label == "" {
 				obj.Label = ValueLabel(obj.Kind, c.Value)
 			}
+		}
+		if c.View == "sch" && (c.Op == "move" || c.Op == "rotate") {
+			p.moveTerminals(before, *obj)
 		}
 	case "remove":
 		if obj != nil {
@@ -195,6 +212,8 @@ func (p *Project) edit(c Command) error {
 				return errors.New("unknown or locked object")
 			}
 		}
+	case "wire":
+		return p.wire(c)
 	case "connect":
 		a, b := p.Pin(c.From), p.Pin(c.To)
 		if a == nil || b == nil || a == b || a.NC || b.NC || p.protected(c.From) || p.protected(c.To) {
@@ -228,7 +247,7 @@ func (p *Project) edit(c Command) error {
 				return nil
 			}
 		}
-		p.Wires = append(p.Wires, Wire{c.From, c.To, slices.Clone(c.Points)})
+		p.Wires = append(p.Wires, Wire{From: c.From, To: c.To, Points: slices.Clone(c.Points)})
 	case "disconnect", "label", "nc":
 		pin := p.Pin(c.From)
 		if pin == nil || p.protected(c.From) {
@@ -243,8 +262,41 @@ func (p *Project) edit(c Command) error {
 			}
 			pin.Net = c.Net
 		}
+	case "bind":
+		return bind(obj, c)
+	case "rename-part":
+		if obj == nil || obj.Locked || !idRE.MatchString(c.Label) {
+			return errors.New("无效或已锁定的位号")
+		}
+		if c.Label == obj.ID {
+			return nil
+		}
+		if p.Part(c.Label) != nil {
+			return errors.New("位号已使用")
+		}
+		rename := func(ref string) string {
+			if strings.HasPrefix(ref, obj.ID+".") {
+				return c.Label + ref[len(obj.ID):]
+			}
+			return ref
+		}
+		for i := range p.Wires {
+			w := &p.Wires[i]
+			w.From = rename(w.From)
+			w.To = rename(w.To)
+		}
+		obj.ID = c.Label
 	case "rename":
+		nets := p.Nets()
+		if len(nets[c.From]) == 0 {
+			return errors.New("原网络不存在")
+		}
+		if c.Net != c.From && len(nets[c.Net]) > 0 {
+			return errors.New("目标网络已存在，不能通过改名合并网络")
+		}
 		return p.rename(c.From, c.Net)
+	case "refill":
+		return p.refill()
 	case "track", "zone", "keepout":
 		if p.layerLocked(c.Layer, c.Layer) {
 			return errors.New("unavailable layer")
@@ -263,6 +315,9 @@ func (p *Project) edit(c Command) error {
 		} else {
 			if c.ID == "" {
 				c.ID = p.NextID("Z")
+			}
+			if !validPolygon(c.Points) {
+				return errors.New("无效铜区轮廓")
 			}
 			p.Zones = append(p.Zones, Zone{c.ID, c.Net, c.Layer, slices.Clone(c.Points), c.Op == "keepout"})
 		}
@@ -316,7 +371,15 @@ func (p *Project) edit(c Command) error {
 			return route(p, c.Net, c.Layer)
 		}
 	case "schematic":
-		rebuild(p, c.On)
+		if c.On {
+			rebuild(p, true)
+			break
+		}
+		result, e := Reconstruct(*p, nil)
+		if e != nil {
+			return e
+		}
+		*p = result.Project
 	case "layout":
 		return layout(p, c.On)
 	default:

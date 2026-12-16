@@ -91,7 +91,9 @@ function paintMarks(c,marks,scale,view,offsetPoint,part){
       if(!view.labels||s.role==='value'&&!view.values)continue
       const pos=offsetPoint(s.points[0])
       c.save();c.translate(pos.x,pos.y);c.rotate((s.angle||0)*Math.PI/180)
-      mark(c,{x:0,y:0},s.role==='reference'?part?.id||s.text:s.role==='value'?part?.label||s.text:s.text,color,Math.max(4,s.size*scale*1.24));c.restore()
+      const rows=(s.role==='reference'?part?.id||s.text:s.role==='value'?part?.label||s.text:s.text).split('\n')
+      const size=Math.max(4,s.size*scale*1.24)
+      rows.forEach((t,i)=>mark(c,{x:0,y:(i-(rows.length-1)/2)*size*1.3},t,color,size));c.restore()
       if(s.role==='reference')reference=true
     }else{strokePath(c,s.points.map(offsetPoint),Math.max(.65,scale*s.width),color);outline=true}
   }
@@ -187,10 +189,18 @@ export function drawPCB(v){
     if(!isVisible(i)||!p.layers[i])continue
     const col=copperColor(p.layers,i)
     c.globalAlpha=s.dim&&s.active!==i?.19:1
+    for(const fill of p.fills||[])if(fill.layer===i){
+      c.beginPath();c.lineCap='round'
+      for(const span of fill.spans){
+        const a=project({x:span.x1,y:span.y}),b=project({x:span.x2,y:span.y})
+        c.moveTo(a.x,a.y);c.lineTo(b.x,b.y)
+      }
+      c.lineWidth=fill.width*k;c.strokeStyle=(fill.net===s.net?colors.selected:col)+'a0';c.stroke()
+    }
     for(const z of p.zones||[])if(z.layer===i){
       const a=points(z.points)
       c.setLineDash([6,3]);strokePath(c,a,1.3,z.keepout?'#dc6bb9':col,true);c.setLineDash([])
-      c.fillStyle=z.keepout?'#cf55982c':col+'40';c.fill()
+      c.fillStyle=z.keepout?'#cf55982c':col+'18';if(!p.fills?.some(f=>f.zone===z.id))c.fill()
       targets.push({type:'zone',id:z.id,at:a[0],net:z.net,radius:6})
     }
     for(const t of p.tracks){
@@ -264,7 +274,7 @@ export function drawPCB(v){
     const color=accent?colors.selected:pad.hole?colors.through:copperColor(p.layers,i)
     const w=k*pad.width,h=k*pad.height
     if(s.dim&&s.active!==i&&!pad.hole)c.globalAlpha=.19
-    c.save();c.translate(pt.x,pt.y);c.rotate((pin.part.angle||0)*Math.PI/180)
+    c.save();c.translate(pt.x,pt.y);c.rotate(((pin.part.angle||0)+(pad.angle||0))*Math.PI/180)
     c.fillStyle=color;c.beginPath()
     if(pad.shape==='rect')c.rect(-w/2,-h/2,w,h)
     else if(pad.shape==='oval')c.roundRect(-w/2,-h/2,w,h,Math.min(w,h)/2)
@@ -272,7 +282,11 @@ export function drawPCB(v){
     c.fill()
     if(accent){c.lineWidth=1.25;c.strokeStyle='#fff';c.stroke()}
     c.restore()
-    if(pad.hole&&s.holes!==false)disk(c,pt,pad.hole*k/2,colors.hole)
+    if(pad.hole&&s.holes!==false){
+      c.save();c.translate(pt.x,pt.y);c.rotate(((pin.part.angle||0)+(pad.angle||0))*Math.PI/180)
+      const x=pad.hole*k,y=(pad.slot||pad.hole)*k
+      c.fillStyle=colors.hole;c.beginPath();c.roundRect(-x/2,-y/2,x,y,Math.min(x,y)/2);c.fill();c.restore()
+    }
     if(s.padNumbers!==false&&Math.min(w,h)>12){
       const font=Math.min(13,Math.max(8,Math.min(w,h)*.49))
       mark(c,pt,pad.num,'#fff',font)

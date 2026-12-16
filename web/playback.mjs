@@ -89,6 +89,30 @@ export class Playback {
   }
 }
 
+export function taskProgress(steps,n){
+ let begin=n
+ while(begin>=0&&!steps[begin]?.command?.tasks?.length)begin--
+ if(begin<0)return null
+ const titles=steps[begin].command.tasks
+ if(!Array.isArray(titles)||titles.length>256)return null
+ const items=titles.map(title=>({title,state:'pending'}))
+ let state='running'
+ for(let i=begin+1;i<=n;i++){
+  const s=steps[i],op=s?.command?.op
+  if(!s)continue
+  if(op==='pause')state='paused'
+  if(op==='resume')state='running'
+  if(op==='takeover'||op==='cancel'){state='cancelled';break}
+  if(op==='finish'){state=items.some(item=>item.state!=='ok')?'review':'done';break}
+  if(!s.task||s.actor!=='agent')continue
+  const index=Number(String(s.task).split('.').at(-1))-1
+  if(!Number.isInteger(index)||index<0||index>items.length||index>=256)continue
+  items[index]={title:s.text||items[index]?.title,step:i,state:s.status}
+ }
+ if(state==='cancelled'||state==='review')for(const item of items)if(item.state==='pending')item.state='cancelled'
+ return {state,items}
+}
+
 export function frame(tape,n) {
   const step=tape.steps[n]
   const project=tape.states[step?.hash]
@@ -110,6 +134,10 @@ export function emission(part,solution){
 export function rotate(pt,angle=0) {
   const a=angle*Math.PI/180,c=Math.cos(a),s=Math.sin(a)
   return {x:pt.x*c-pt.y*s,y:pt.y*c+pt.x*s}
+}
+export function landings(part){
+  if(!part.lands?.length)return part.pins
+  return [...part.pins,...part.lands.map(x=>({...x,net:part.pins.find(pin=>pin.num===x.num)?.net}))]
 }
 export function endpoint(part,pin,sch=false) {
   const center=sch?part.sch:part.at
@@ -136,7 +164,8 @@ export function effectsFor(tape,n,sch=false) {
   }
   const line=(k,path,layer=0)=>({id:k,points:path.filter(Boolean),layer})
   const before=find(old,id),after=find(p,id)
-  if(c.op==='connect')return [line(c.from,[point(c.from),...c.points||[],point(c.to)])]
+  if(c.op==='wire'&&(c.named||!sch))return [line(c.from,[point(c.from)]),line(c.to,[point(c.to)])]
+  if(c.op==='connect'||c.op==='wire')return [line(c.from,[point(c.from),...(sch?c.points||[]:[]),point(c.to)])]
   if(['route','layout','schematic','undo','redo','unroute'].includes(c.op)){
     const q=c.op==='unroute'?old:p
     if(c.op==='route'||c.op==='unroute')return (q.tracks||[]).filter(t=>!c.net||c.net===t.net).map(t=>line(t.id,t.points,t.layer))

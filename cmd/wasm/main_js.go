@@ -6,25 +6,32 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"syscall/js"
 
 	w "github.com/bkMoon1024/circuit-weave"
 )
 
 type request struct {
-	Op       string      `json:"op"`
-	Project  w.Project   `json:"project"`
-	Other    w.Project   `json:"other"`
-	Command  w.Command   `json:"command"`
-	Stimulus w.Stimulus  `json:"stimulus"`
-	File     w.File      `json:"file"`
-	Format   string      `json:"format"`
-	Example  string      `json:"example"`
-	BOM      []w.BOMItem `json:"bom"`
+	Package   w.Package   `json:"package"`
+	Source    string      `json:"source"`
+	License   string      `json:"license"`
+	Alternate bool        `json:"alternate"`
+	Op        string      `json:"op"`
+	Project   w.Project   `json:"project"`
+	Other     w.Project   `json:"other"`
+	Command   w.Command   `json:"command"`
+	Stimulus  w.Stimulus  `json:"stimulus"`
+	File      w.File      `json:"file"`
+	Format    string      `json:"format"`
+	Example   string      `json:"example"`
+	BOM       []w.BOMItem `json:"bom"`
 }
 
 func run(r request) (any, error) {
 	switch r.Op {
+	case "instantiate":
+		return r.Package.Instantiate(r.Command.ID, r.Command.At)
 	case "library":
 		return w.Library(), nil
 	case "example":
@@ -45,6 +52,16 @@ func run(r request) (any, error) {
 		return nil, e
 	}
 	switch r.Op {
+	case "reconstruct":
+		return w.Reconstruct(r.Project, r.BOM)
+	case "optimize":
+		return w.Optimize(r.Project, r.Alternate)
+	case "pack":
+		part := r.Project.Part(r.Command.ID)
+		if part == nil {
+			return nil, errors.New("component missing")
+		}
+		return w.Pack(*part, r.Source, r.License)
 	case "inspect":
 		return map[string]any{"nets": r.Project.Nets(), "bom": r.Project.BOM(), "hash": r.Project.Hash()}, nil
 	case "apply":
@@ -79,6 +96,9 @@ func call(_ js.Value, args []js.Value) any {
 	if e := dec.Decode(&r); e != nil {
 		b, _ := json.Marshal(map[string]string{"error": e.Error()})
 		return string(b)
+	}
+	if dec.Decode(new(any)) != io.EOF {
+		return `{"error":"unexpected trailing data"}`
 	}
 	value, e := run(r)
 	res := map[string]any{"value": value}

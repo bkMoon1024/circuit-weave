@@ -46,6 +46,9 @@ func (t Tape) At(i int) (Project, error) {
 	return p.Clone(), nil
 }
 func (t Tape) Head() Project { p, _ := t.At(len(t.Steps) - 1); return p }
+func (c Command) validTasks() bool {
+	return len(c.Tasks) == 0 || c.Op == "reply" && len(c.Tasks) <= 256 && !slices.ContainsFunc(c.Tasks, func(title string) bool { return len(title) > 2048 || title == "" })
+}
 func (t Tape) Verify() error {
 	if t.Version != Version || len(t.Steps) == 0 || len(t.States) == 0 {
 		return errors.New("invalid tape header")
@@ -56,6 +59,9 @@ func (t Tape) Verify() error {
 		}
 	}
 	for i, s := range t.Steps {
+		if !s.Command.validTasks() {
+			return fmt.Errorf("step %d: invalid plan", i)
+		}
 		if _, ok := t.States[s.Hash]; !ok || s.Number != i || s.Revision < 0 || s.Command.Op == "" || s.Actor == "" || !slices.Contains([]string{"ok", "rejected", "failed", "cancelled"}, s.Status) {
 			return fmt.Errorf("step %d: broken index", i)
 		}
@@ -105,6 +111,9 @@ func (t Tape) CanUndo(actor string) bool {
 	return len(a) > 0 && t.Steps[a[len(a)-1]].Actor == actor
 }
 func (t *Tape) Record(actor, text string, c Command, in *Stimulus) error {
+	if !c.validTasks() {
+		return errors.New("invalid task list")
+	}
 	n := len(t.Steps)
 	if n == 0 {
 		return errors.New("no baseline")
@@ -114,8 +123,9 @@ func (t *Tape) Record(actor, text string, c Command, in *Stimulus) error {
 	if !ok {
 		return errors.New("missing head")
 	}
-	c.Part.Pins = slices.Clone(c.Part.Pins)
-	c.Part.Silk = cloneMarks(c.Part.Silk)
+	c.Part = c.Part.Clone()
+	c.Tasks = slices.Clone(c.Tasks)
+	c.Ports = slices.Clone(c.Ports)
 	c.Points = slices.Clone(c.Points)
 	c.Layers = slices.Clone(c.Layers)
 	if c.Rules != nil {
@@ -140,6 +150,7 @@ func (t *Tape) Record(actor, text string, c Command, in *Stimulus) error {
 			in = &v
 		}
 		input := *in
+		input.Channels = slices.Clone(in.Channels)
 		if in.Trigger != nil {
 			x := *in.Trigger
 			input.Trigger = &x
@@ -197,8 +208,9 @@ func (t Tape) Prefix(i int) (Tape, error) {
 		if _, ok := o.States[s.Hash]; !ok {
 			o.States[s.Hash] = t.States[s.Hash].Clone()
 		}
-		s.Command.Part.Pins = slices.Clone(s.Command.Part.Pins)
-		s.Command.Part.Silk = cloneMarks(s.Command.Part.Silk)
+		s.Command.Part = s.Command.Part.Clone()
+		s.Command.Tasks = slices.Clone(s.Command.Tasks)
+		s.Command.Ports = slices.Clone(s.Command.Ports)
 		s.Command.Points = slices.Clone(s.Command.Points)
 		s.Command.Layers = slices.Clone(s.Command.Layers)
 		if s.Command.Rules != nil {
@@ -207,6 +219,7 @@ func (t Tape) Prefix(i int) (Tape, error) {
 		}
 		if s.Stimulus != nil {
 			v := *s.Stimulus
+			v.Channels = slices.Clone(v.Channels)
 			if v.Trigger != nil {
 				x := *v.Trigger
 				v.Trigger = &x
@@ -226,6 +239,10 @@ func (t Tape) Prefix(i int) (Tape, error) {
 				v.Stop = &x
 			}
 			v.Traces = maps.Clone(v.Traces)
+			v.Channels = maps.Clone(v.Channels)
+			for name, samples := range v.Channels {
+				v.Channels[name] = slices.Clone(samples)
+			}
 			for id, readings := range v.Traces {
 				v.Traces[id] = slices.Clone(readings)
 			}

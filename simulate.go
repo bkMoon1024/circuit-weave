@@ -23,6 +23,7 @@ type Reading struct {
 	P float64 `json:"p"`
 }
 type Stimulus struct {
+	Channels []string           `json:"channels,omitempty"`
 	Trigger  *Trigger           `json:"trigger,omitempty"`
 	Switches map[string]bool    `json:"switches,omitempty"`
 	Knobs    map[string]float64 `json:"knobs,omitempty"`
@@ -36,6 +37,7 @@ type Sample struct {
 	V float64 `json:"v"`
 }
 type Solution struct {
+	Channels  map[string][]float64 `json:"channels,omitempty"`
 	Traces    map[string][]Reading `json:"traces,omitempty"`
 	Stop      *Stop                `json:"stop,omitempty"`
 	Volts     map[string]float64   `json:"volts"`
@@ -51,6 +53,7 @@ type device struct {
 	pins          []int
 	memory        float64
 	high          bool
+	clockHigh     bool
 	slope, offset float64
 }
 type solver struct {
@@ -72,7 +75,7 @@ func prepare(p Project, in Stimulus) (*solver, error) {
 	if in.Duration > 0 && in.Samples == 1 || in.Trigger != nil && (in.Duration == 0 || !finite(in.Trigger.Level) || !slices.Contains([]string{"rising", "falling"}, in.Trigger.Edge)) {
 		return nil, errors.New("触发条件需要瞬态采样和有效的边沿")
 	}
-	if in.Physical && slices.ContainsFunc(p.Zones, func(z Zone) bool { return !z.Keepout }) {
+	if in.Physical && slices.ContainsFunc(p.Zones, func(z Zone) bool { return !z.Keepout && !p.filled(z.ID) }) {
 		return nil, errors.New("未复核的铺铜不能用于实际连通性仿真")
 	}
 	if in.Physical && Check(p).Errors != 0 {
@@ -117,6 +120,14 @@ func prepare(p Project, in Stimulus) (*solver, error) {
 	if in.Probe != "" && nets[in.Probe] == nil {
 		return nil, errors.New("找不到测量网络")
 	}
+	if len(in.Channels) > 4 {
+		return nil, errors.New("最多同时记录四个网络")
+	}
+	for i, net := range in.Channels {
+		if nets[net] == nil || slices.Contains(in.Channels[:i], net) {
+			return nil, errors.New("测量通道不存在或重复")
+		}
+	}
 	s := &solver{inputs: in, index: map[string]int{ground: 0}, names: []string{ground}}
 	for _, k := range keys(nets) {
 		if k != ground {
@@ -132,15 +143,18 @@ func prepare(p Project, in Stimulus) (*solver, error) {
 			continue
 		}
 		f, ok := FamilyOf(c.Kind)
-		if !ok || len(c.Pins) != len(f.Pins) {
+		if !ok || c.Model == "" || c.Model != f.Behavior || len(c.Pins) != len(f.Pins) {
 			return nil, fmt.Errorf("%s 缺少行为模型或引脚映射", c.ID)
 		}
 		if slices.Contains([]string{"resistor", "inductor", "capacitor", "pot", "sine", "clock", "led", "diode", "npn", "opamp"}, c.Kind) && c.Value <= 0 {
 			return nil, fmt.Errorf("%s 需要正值参数", c.ID)
 		}
 		d := device{part: c}
-		for k := range c.Pins {
-			pin := c.Pin(strconv.Itoa(k + 1))
+		order, e := modelPins(c, f)
+		if e != nil {
+			return nil, e
+		}
+		for k, pin := range order {
 			if pin == nil {
 				return nil, fmt.Errorf("%s 缺少引脚 %d 的模型映射", c.ID, k+1)
 			}
@@ -183,6 +197,55 @@ func prepare(p Project, in Stimulus) (*solver, error) {
 		s.mat[i] = make([]float64, n+1)
 	}
 	return s, nil
+}
+func modelPins(c Part, f Family) ([]*Pin, error) {
+	if len(c.Ports) > 0 {
+		if !c.portsValid() {
+			return nil, fmt.Errorf("%s 引脚分配不完整", c.ID)
+		}
+		pins := make([]*Pin, len(c.Ports))
+		for i, v := range c.Ports {
+			pins[i] = c.Pin(v)
+		}
+		return pins, nil
+	}
+	pins := make([]*Pin, len(f.Pins))
+	byName := map[string]*Pin{}
+	paired := c.Kind == "led" || c.Kind == "diode" || c.Kind == "source" || c.Kind == "clock" || c.Kind == "sine"
+	for i := range c.Pins {
+		num := strconv.Itoa(i + 1)
+		pins[i] = c.Pin(num)
+		if pins[i] == nil {
+			return nil, fmt.Errorf("%s 缺少引脚 %s 的模型映射", c.ID, num)
+		}
+		if !paired {
+			continue
+		}
+		name := strings.ToUpper(strings.TrimSpace(c.Pins[i].Name))
+		switch name {
+		case "ANODE":
+			name = "A"
+		case "CATHODE":
+			name = "K"
+		case "-":
+			name = "−"
+		}
+		if slices.Contains(f.Pins, name) {
+			if byName[name] != nil {
+				return nil, fmt.Errorf("%s 的引脚极性重复", c.ID)
+			}
+			byName[name] = &c.Pins[i]
+		}
+	}
+	if len(byName) > 0 {
+		if len(byName) != len(pins) {
+			return nil, fmt.Errorf("%s 的极性标识不完整", c.ID)
+		}
+		for i, name := range f.Pins {
+			pins[i] = byName[name]
+		}
+	}
+	return pins, nil
 }
 func (s *solver) branch(a, b int, g, offset float64) {
 	n := len(s.names)
@@ -291,12 +354,36 @@ func (s *solver) stamp(d *device, t, dt float64) {
 		}
 		s.drive(p[2], lo, out, 5)
 		return
-	case "and", "or", "xor", "not":
+	case "and", "or", "xor", "not", "buffer", "nand", "nor", "xnor", "mux", "tff", "dff":
 		ref := p[len(p)-1]
 		a := x[p[0]]-x[ref] > 2.5
 		b := x[p[1]]-x[ref] > 2.5
+		high := d.high
+		switch d.part.Kind {
+		case "and":
+			high = a && b
+		case "or":
+			high = a || b
+		case "xor":
+			high = a != b
+		case "not":
+			high = !a
+		case "buffer":
+			high = a
+		case "nand":
+			high = !(a && b)
+		case "nor":
+			high = !(a || b)
+		case "xnor":
+			high = a == b
+		case "mux":
+			high = a
+			if x[p[2]]-x[ref] > 2.5 {
+				high = b
+			}
+		}
 		val := 0.
-		if map[string]bool{"and": a && b, "or": a || b, "xor": a != b, "not": !a}[d.part.Kind] {
+		if high {
 			val = 5
 		}
 		s.drive(p[len(p)-2], ref, val, .05)
@@ -358,6 +445,33 @@ func (s *solver) tick(t, dt float64) error {
 			diff = max(diff, math.Abs(v-s.guess[i]))
 		}
 		if diff < 1e-7 {
+			// All edge-triggered devices sample the same settled node vector.
+			changed := false
+			for j := range s.parts {
+				d := &s.parts[j]
+				if d.part.Kind != "dff" && d.part.Kind != "tff" {
+					continue
+				}
+				high := func(port int) bool { return s.x[d.pins[port]]-s.x[d.pins[4]] > 2.5 }
+				clock, next := high(1), d.high
+				if high(2) {
+					next = false
+				} else if t > 0 && clock && !d.clockHigh {
+					if d.part.Kind == "dff" {
+						next = high(0)
+					} else if high(0) {
+						next = !next
+					}
+				}
+				d.clockHigh = clock
+				if next != d.high {
+					changed = true
+					d.high = next
+				}
+			}
+			if changed {
+				continue
+			}
 			for i := range s.parts {
 				d := &s.parts[i]
 				if len(d.pins) < 2 {
@@ -404,6 +518,15 @@ func Simulate(p Project, in Stimulus) (Solution, error) {
 			return Solution{}, errors.New("波形通道过多，请减少采样点")
 		}
 		out.Traces = map[string][]Reading{}
+		if len(in.Channels) > 0 {
+			out.Channels = map[string][]float64{}
+			for _, name := range in.Channels {
+				out.Channels[name] = make([]float64, 0, samples)
+			}
+			if len(out.Channels) == 4 && out.Channels[probe] == nil {
+				return Solution{}, errors.New("含主探针最多共四个测量通道")
+			}
+		}
 	}
 	if samples > 1 && in.Duration <= 0 {
 		return Solution{}, errors.New("波形需要正的仿真时长")
@@ -434,6 +557,9 @@ func Simulate(p Project, in Stimulus) (Solution, error) {
 		}
 		if samples > 0 {
 			out.Wave = append(out.Wave, Sample{float64(i) * dt, s.x[s.index[probe]]})
+			for _, name := range in.Channels {
+				out.Channels[name] = append(out.Channels[name], s.x[s.index[name]])
+			}
 			for _, d := range s.parts {
 				if len(d.pins) != 2 || d.part.Kind == "header" {
 					continue
@@ -510,6 +636,31 @@ func DefaultStimulus(p Project) Stimulus {
 			if net == "OUT" {
 				break
 			}
+		}
+	}
+	for _, c := range p.Parts {
+		if c.DNP || (c.Kind != "dff" && c.Kind != "tff") || len(c.Pins) != 5 {
+			continue
+		}
+		family, _ := FamilyOf(c.Kind)
+		pins, err := modelPins(c, family)
+		if err != nil || pins[1].Net == "" || pins[3].Net == "" {
+			continue
+		}
+		for _, source := range p.Parts {
+			if source.Kind != "clock" || source.Value <= 0 || source.DNP || len(source.Pins) != 2 {
+				continue
+			}
+			f, _ := FamilyOf("clock")
+			mapped, err := modelPins(source, f)
+			if err != nil || mapped[0].Net != pins[1].Net {
+				continue
+			}
+			o.Probe = pins[3].Net
+			o.Duration = 4.5 / source.Value
+			o.Samples = 451
+			o.Channels = []string{pins[1].Net}
+			return o
 		}
 	}
 	return o

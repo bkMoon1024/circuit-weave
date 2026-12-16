@@ -6,7 +6,7 @@ async page => {
   await page.reload()
   await page.locator('.cw-state').waitFor()
   const cases=[]
-  for(let i=0;i<7;i++){
+  for(let i=0;i<8;i++){
     await page.locator('[data-case="'+i+'"]').click()
     const title=await page.locator('h1').innerText()
     const n=await page.locator('[data-step]').count()

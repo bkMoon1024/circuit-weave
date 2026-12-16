@@ -4,6 +4,34 @@ import {buildMesh,camera,heights} from './mesh.mjs'
 import {effectsFor,endpoint} from './playback.mjs'
 const square=(x,y,size)=>[{x,y},{x:x+size,y},{x:x+size,y:y+size},{x,y:y+size}]
 const board={outline:square(0,0,20),layers:[{copper:.035,gap:1.53},{copper:.035,gap:0}],parts:[],vias:[],tracks:[],zones:[],cutouts:[square(5,5,4)]}
+test('a four-layer board uses bounded geometry while retaining copper and component selection',()=>{
+ const parts=Array.from({length:126},(_,i)=>({
+   id:'R'+(i+1),kind:'resistor',value:1000,angle:0,at:{x:7+(i%14)*10,y:4+Math.floor(i/14)*6},
+   pins:[-1,1].map((sign,j)=>({num:String(j+1),net:'GND',offset:{x:sign*3.81,y:0},width:1.6,height:1.6,hole:.8}))
+ }))
+ const large={...board,outline:square(0,0,155),cutouts:[],parts,layers:[...board.layers,...board.layers]}
+ const state=JSON.stringify(large)
+ const m=buildMesh(large,{explode:2,selected:'R1'})
+ assert.ok(m.triangles.length<90000,'triangle count '+m.triangles.length)
+ assert.equal(m.zs.length,4)
+ assert.ok(m.triangles.some(t=>t[0][2]>1&&t[3][1]>t[3][0]))
+ assert.ok(m.triangles.some(t=>t[0][2]<m.zs[2]&&t[3][0]>t[3][2]))
+ assert.equal(JSON.stringify(large),state)
+})
+test('an unmatched imported resistor footprint never assumes a second electrical pin',()=>{
+ const odd={...board,parts:[{id:'R1',angle:0,kind:'resistor',value:0,at:{x:10,y:2},pins:[{offset:{x:0,y:0},width:1,height:1}]}]}
+ const m=buildMesh(odd)
+ assert.ok(m.triangles.every(t=>t.every(v=>v.every(Number.isFinite))))
+ assert.ok(m.triangles.some(t=>t[0][2]>1))
+})
+test('packed WebGL data matches the geometry reference without retaining triangle objects',()=>{
+ const mesh=buildMesh(board), packed=buildMesh(board,{packed:true})
+ assert.ok(packed.vertices instanceof Float32Array)
+ assert.equal(packed.triangles,undefined)
+ assert.equal(packed.vertices.length,mesh.triangles.length*18)
+ let i=0
+ for(const t of mesh.triangles)for(const vertex of t.slice(0,3))for(const value of [...vertex,...t[3]])assert.equal(packed.vertices[i++],Math.fround(value))
+})
 test('cutouts remove face area, walls have thickness and all triangles are finite',()=>{
  const {triangles}=buildMesh(board)
  assert.ok(triangles.every(t=>t.every(v=>v.every(Number.isFinite))))

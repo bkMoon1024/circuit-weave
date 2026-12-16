@@ -2,6 +2,37 @@ import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {Playback, frame, effectsFor} from './playback.mjs'
 
+test('task history only exposes work known at the selected step',async()=>{
+ const {taskProgress}=await import('./playback.mjs')
+ const commands=['start','ask','reply','move','check','undo','check','finish','ask','reply','place','pause','takeover']
+ const steps=commands.map((op,number)=>({number,status:'ok',actor:'agent',command:{op},text:op}))
+ steps[2].command.tasks=['move','check']
+ for(let i=3;i<=6;i++)steps[i].task='33.'+(i-2)
+ steps[4].status='failed'
+ steps[9].command.tasks=['place','connect','route']
+ steps[10].task='1'
+ const original=JSON.stringify(steps)
+ assert.equal(taskProgress(steps,1),null)
+ assert.deepEqual(taskProgress(steps,2).items.map(x=>x.state),['pending','pending'])
+ assert.deepEqual(taskProgress(steps,4).items.map(x=>x.state),['ok','failed'])
+ assert.equal(taskProgress(steps,5).items[2].step,5)
+ assert.equal(taskProgress(steps,7).items.length,4)
+ assert.equal(taskProgress(steps,11).state,'paused')
+ assert.deepEqual(taskProgress(steps,12).items.map(x=>x.state),['ok','cancelled','cancelled'])
+ assert.equal(taskProgress(steps,3).items.length,2)
+ assert.equal(JSON.stringify(steps),original)
+})
+
+test('drawing an existing net follows its symbol endpoints and does not project bends into copper',()=>{
+ const board={parts:[{id:'V1',at:{x:4,y:2},sch:{x:10,y:20},pins:[{num:'1',symbol:{x:1,y:0},offset:{x:0,y:0}}]},{id:'R1',at:{x:18,y:9},sch:{x:50,y:30},pins:[{num:'2',symbol:{x:-1,y:0},offset:{x:0,y:0}}]}]}
+ const cmd={op:'wire',view:'sch',from:'V1.1',to:'R1.2',points:[{x:11,y:30}]}
+ const t={states:{s:board},steps:[{number:0,hash:'s',command:{op:'start'}},{number:1,hash:'s',command:cmd}]}
+ assert.deepEqual(effectsFor(t,1,true)[0].points,[{x:11,y:20},{x:11,y:30},{x:49,y:30}])
+ assert.deepEqual(effectsFor(t,1,false).map(e=>e.points),[[{x:4,y:2}],[{x:18,y:9}]])
+ cmd.named=true;cmd.points=[]
+ assert.equal(effectsFor(t,1,true).length,2)
+})
+
 const tape={states:{a:{parts:[{id:'R1',at:{x:1,y:1}}]},b:{parts:[]}},steps:Array.from({length:51},(_,i)=>({number:i,hash:i===10?'b':'a',command:{op:'move',id:'R1',at:{x:i,y:i}}}))}
 test('next never waits, resolving earlier work cannot rewind',async()=>{
  const seen=[],starts=[],pending=[]

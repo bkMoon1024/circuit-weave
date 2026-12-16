@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 type expr struct {
@@ -21,7 +22,7 @@ func parseS(b []byte) (*expr, error) {
 	root := &expr{}
 	stack := []*expr{root}
 	for i, count := 0, 0; i < len(b); {
-		if len(stack) > 120 || count > 600000 {
+		if len(stack) > 120 || count > 1500000 {
 			return nil, errors.New("S-expression limit")
 		}
 		c := b[i]
@@ -150,21 +151,36 @@ func (n *expr) rot() int {
 }
 func (n *expr) pts() []Point {
 	var out []Point
-	for _, x := range n.all("xy") {
-		out = append(out, x.point())
+	for _, x := range n.all("") {
+		switch x.arg(0) {
+		case "xy":
+			out = append(out, x.point())
+		case "arc":
+			out = append(out, arcPoints(x.get("start").point(), x.get("mid").point(), x.get("end").point())...)
+		}
 	}
 	return out
 }
-func (d *Document) kicad(data []byte) error {
+func parseKiCad(data []byte) (*expr, error) {
+	if !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
+		return nil, errors.New("expected UTF-8 schematic")
+	}
 	n, e := parseS(data)
 	if e != nil {
-		return e
+		return nil, e
 	}
 	if ver := n.get("version"); ver != nil {
 		v, e := strconv.Atoi(ver.arg(1))
 		if e != nil || v < 20200101 || v > 20261231 {
-			return errors.New("unsupported KiCad schema version")
+			return nil, errors.New("unsupported KiCad schema version")
 		}
+	}
+	return n, nil
+}
+func (d *Document) kicad(data []byte) error {
+	n, e := parseKiCad(data)
+	if e != nil {
+		return e
 	}
 	switch n.arg(0) {
 	case "kicad_pcb":
@@ -226,28 +242,36 @@ func (d *Document) footprint(n *expr, nets map[string]string) (Part, error) {
 			}
 		}
 		size := pad.get("size").point()
-		pin := Pin{Num: num, Net: label, Offset: pos, Width: size.X, Height: size.Y, Name: pad.get("pinfunction").arg(1), Shape: pad.arg(3)}
+		pin := Pin{Num: num, Net: label, Offset: pos, Angle: (pad.get("at").rot() - c.Angle) % 360, Width: size.X, Height: size.Y, Name: pad.get("pinfunction").arg(1), Shape: pad.arg(3)}
 		if hole := pad.get("drill"); hole != nil {
 			pin.Hole = hole.num(1)
 			if hole.arg(1) == "oval" {
 				pin.Hole = hole.num(2)
-				d.warn("长圆钻孔简化为圆孔")
+				pin.Slot = hole.num(3)
+				d.warn("长圆钻孔的显示及间距按包络近似")
 			}
 		}
 		if pad.arg(2) == "np_thru_hole" {
 			pin.NC = true
-			d.warn("非金属化安装孔仅作几何参考")
+			pin.Mechanical = true
+			d.warn("非金属化安装孔不参与导通")
 		}
-		if c.Pin(num) != nil {
-			return c, fmt.Errorf("%s.%s 具有重复焊盘，需要多焊盘映射", id, num)
+		if strings.Contains(pad.get("pintype").arg(1), "no_connect") && (label == "" || strings.HasPrefix(label, "unconnected-")) {
+			pin.Net = ""
+			pin.NC = true
+		}
+		if label == "" && num == "MP" {
+			pin.NC = true
 		}
 		if pin.Shape != "circle" && pin.Shape != "rect" && pin.Shape != "oval" {
 			d.warn("异形焊盘使用外接尺寸显示")
 		}
-		c.Pins = append(c.Pins, pin)
+		if err := c.addPad(pin); err != nil {
+			return c, err
+		}
 	}
 	symbolDefaults(&c)
-	return c, nil
+	return c, c.loadPorts(n.prop("CWPorts"))
 }
 func (d *Document) readBoard(n *expr) error {
 	p := &d.Project
@@ -313,7 +337,31 @@ func (d *Document) readBoard(n *expr) error {
 			if e != nil {
 				return e
 			}
+			for _, item := range n.all("") {
+				if item.get("layer").arg(1) != "Edge.Cuts" {
+					continue
+				}
+				path := cutPath(item)
+				if len(path) < 2 {
+					return errors.New("unsupported footprint edge")
+				}
+				for i := range path {
+					path[i] = c.At.Add(path[i].Rotate(c.Angle))
+				}
+				for i := 1; i < len(path); i++ {
+					edges = append(edges, edge{path[i-1], path[i]})
+				}
+				c.Locked = true
+				d.warn("封装内的板框已转换至全局坐标，相关器件锁定")
+			}
 			if len(c.Pins) > 0 {
+				if p.Part(c.ID) != nil {
+					if len(nets) > 1 && !n.get("attr").has("board_only") {
+						return fmt.Errorf("duplicate component %s", c.ID)
+					}
+					c.ID = p.NextID("CW_BOARD_")
+					d.warn("仅板面器件或无网络图形重名，已分配临时位号")
+				}
 				p.Parts = append(p.Parts, c)
 			} else {
 				d.warn("无焊盘图形封装未参与电路")
@@ -333,12 +381,39 @@ func (d *Document) readBoard(n *expr) error {
 			}
 			p.Vias = append(p.Vias, Via{"VIA" + strconv.Itoa(len(p.Vias)+1), ref(n), n.get("at").point(), a, b, n.get("size").num(1), n.get("drill").num(1), n.has("locked")})
 		case "zone":
-			l := layer(n.get("layer").arg(1))
-			if l < 0 {
-				return errors.New("unsupported multi-layer copper zone")
+			refs := []string{n.get("layer").arg(1)}
+			if many := n.get("layers"); many != nil {
+				refs = nil
+				for _, v := range many.children[1:] {
+					switch v.v {
+					case "*.Cu":
+						refs = append(refs, layers...)
+					case "F&B.Cu":
+						refs = append(refs, layers[0], layers[len(layers)-1])
+					default:
+						refs = append(refs, v.v)
+					}
+				}
 			}
-			for _, poly := range n.all("polygon") {
-				p.Zones = append(p.Zones, Zone{"Z" + strconv.Itoa(len(p.Zones)+1), ref(n), l, poly.get("pts").pts(), n.get("keepout") != nil})
+			if len(refs) == 0 || len(refs) > len(layers) {
+				return errors.New("invalid zone layer list")
+			}
+			if n.get("placement") != nil {
+				d.warn("已略过非电气布局分组")
+				continue
+			}
+			for _, name := range refs {
+				l := layer(name)
+				if l < 0 {
+					return fmt.Errorf("区域引用未定义的铜层 %s", name)
+				}
+				for _, poly := range n.all("polygon") {
+					pts := poly.get("pts").pts()
+					if len(pts) < 3 {
+						return fmt.Errorf("区域 %s 的多边形缺少可用顶点（%d）", n.get("uuid").arg(1), len(pts))
+					}
+					p.Zones = append(p.Zones, Zone{"Z" + strconv.Itoa(len(p.Zones)+1), ref(n), l, pts, n.get("keepout") != nil})
+				}
 			}
 			d.warn("仅保留铺铜轮廓和网络，填充需要复核")
 		case "gr_line", "gr_rect", "gr_poly", "gr_arc", "gr_circle":
@@ -391,6 +466,30 @@ func (d *Document) readBoard(n *expr) error {
 	d.warn("PCB 导入后已重排原理图，封装映射、外观和制造规则需复核")
 	return nil
 }
+func cutPath(n *expr) []Point {
+	a, b := n.get("start").point(), n.get("end").point()
+	switch strings.TrimPrefix(strings.TrimPrefix(n.arg(0), "gr_"), "fp_") {
+	case "line":
+		return []Point{a, b}
+	case "arc":
+		return arcPoints(a, n.get("mid").point(), b)
+	case "rect":
+		return []Point{a, {b.X, a.Y}, b, {a.X, b.Y}, a}
+	case "poly":
+		v := n.get("pts").pts()
+		if len(v) > 0 {
+			return append(v, v[0])
+		}
+	case "circle":
+		var pts []Point
+		center := n.get("center").point()
+		for deg := 0; deg <= 360; deg += 5 {
+			pts = append(pts, center.Add(b.Sub(center).Rotate(deg)))
+		}
+		return pts
+	}
+	return nil
+}
 func arcPoints(a, m, b Point) []Point {
 	u, v := m.Sub(a), b.Sub(a)
 	den := 2 * (u.X*v.Y - u.Y*v.X)
@@ -420,14 +519,14 @@ func joinEdges(edges []edge) ([][]Point, error) {
 	for len(edges) > 0 {
 		pts := []Point{edges[0].a, edges[0].b}
 		edges = edges[1:]
-		for pts[len(pts)-1].Distance(pts[0]) > .0001 {
+		for pts[len(pts)-1].Distance(pts[0]) > .005 {
 			ok := false
 			last := pts[len(pts)-1]
 			for i, w := range edges {
-				if last.Distance(w.b) < .0001 {
+				if last.Distance(w.b) <= .005 {
 					w.a, w.b = w.b, w.a
 				}
-				if last.Distance(w.a) < .0001 {
+				if last.Distance(w.a) <= .005 {
 					pts = append(pts, w.b)
 					edges = append(edges[:i], edges[i+1:]...)
 					ok = true
@@ -470,9 +569,13 @@ func singleName(s string) string {
 	}, s)
 }
 func (d *Document) readSch(root *expr) error {
+	return d.readSchPage(root, nil)
+}
+func (d *Document) readSchPage(root *expr, page *sheetPage) error {
 	d.Format = "kicad_sch"
 	p := &d.Project
-	var g graph
+	g := graph{page: page}
+	units := map[string][]UnitPosition{}
 	lib := map[string]*expr{}
 	for _, l := range root.get("lib_symbols").all("symbol") {
 		lib[l.arg(1)] = l
@@ -480,15 +583,27 @@ func (d *Document) readSch(root *expr) error {
 	if root.arg(0) == "kicad_symbol_lib" {
 		d.Format = "kicad_sym"
 	}
-	if root.get("sheet") != nil {
-		return errors.New("hierarchical sheets must be resolved before import")
+	if root.get("sheet") != nil && page == nil {
+		return errors.New("分层原理图需要将根图页和引用的子图页按原目录打包为 ZIP")
 	}
 	for _, n := range root.all("") {
 		switch n.arg(0) {
 		case "symbol":
 			id := n.prop("Reference")
+			if page != nil {
+				ref, err := page.reference(n)
+				if err != nil {
+					return err
+				}
+				if ref != "" {
+					id = ref
+				}
+			}
 			name := n.get("lib_id").arg(1)
 			l := lib[name]
+			if override := n.get("lib_name").arg(1); override != "" && lib[override] != nil {
+				l = lib[override]
+			}
 			at := n.get("at")
 			pt := at.point()
 			if d.Format == "kicad_sym" {
@@ -499,16 +614,32 @@ func (d *Document) readSch(root *expr) error {
 			if l == nil {
 				return fmt.Errorf("missing embedded symbol %s", name)
 			}
-			if strings.HasPrefix(id, "#PWR") {
+			if strings.HasPrefix(id, "#FLG") || n.prop("Value") == "PWR_FLAG" {
+				continue
+			}
+			if strings.HasPrefix(id, "#PWR") || l.get("power") != nil {
 				g.labels = append(g.labels, labelAt{pt, n.prop("Value")})
+				if page != nil && l.get("power").arg(1) != "local" {
+					page.global[n.prop("Value")] = true
+				}
 				continue
 			}
 			c := imported(id, n.prop("CWKind"), n.prop("Value"), n.prop("Footprint"), pt)
 			c.SchAngle = at.rot()
 			c.DNP = n.has("dnp")
 			pins := l.all("pin")
+			shapes := l.all("")
 			for _, unit := range l.all("symbol") {
 				parts := strings.Split(unit.arg(1), "_")
+				if len(parts) >= 2 {
+					variant := n.get("convert").arg(1)
+					if variant == "" {
+						variant = "1"
+					}
+					if code := parts[len(parts)-1]; code != "0" && code != variant {
+						continue
+					}
+				}
 				if len(parts) >= 2 && n.get("unit") != nil {
 					u := parts[len(parts)-2]
 					if u != "0" && u != n.get("unit").arg(1) {
@@ -516,23 +647,35 @@ func (d *Document) readSch(root *expr) error {
 					}
 				}
 				pins = append(pins, unit.all("pin")...)
+				shapes = append(shapes, unit.all("")...)
+			}
+			if len(pins) == 0 {
+				if n.get("pin") != nil {
+					return fmt.Errorf("%s 引脚与内嵌符号不一致", id)
+				}
+				d.warn("未导入无电气引脚的图形符号 " + id)
+				continue
 			}
 			ns := make([]string, len(pins))
 			for i, v := range pins {
 				ns[i] = v.get("name").arg(1)
 			}
 			c.Pins = DefaultPins(ns)
+			art, err := glyphMarks(c, n, shapes, pins)
+			if err != nil {
+				return fmt.Errorf("%s: %w", c.ID, err)
+			}
+			c.Glyph = art
 			for i, pin := range pins {
-				s := pin.get("at").point()
-				s.Y = -s.Y
-				switch n.get("mirror").arg(1) {
-				case "x":
-					s.Y = -s.Y
-				case "y":
-					s.X = -s.X
-				}
+				s := symbolPoint(pin.get("at").point(), c.SchAngle, n.get("mirror").arg(1))
 				c.Pins[i].Num = pin.get("number").arg(1)
 				c.Pins[i].Symbol = s
+			}
+			if err := c.loadPorts(n.prop("CWPorts")); err != nil {
+				return err
+			}
+			if err := collectUnit(units, c, n.get("unit").arg(1)); err != nil {
+				return err
 			}
 			p.Parts = append(p.Parts, c)
 		case "wire":
@@ -544,7 +687,16 @@ func (d *Document) readSch(root *expr) error {
 				g.wires = append(g.wires, edge{pts[i-1], pts[i]})
 			}
 		case "label", "global_label", "hierarchical_label":
-			g.labels = append(g.labels, labelAt{n.get("at").point(), n.arg(1)})
+			name := strings.ReplaceAll(n.arg(1), "{slash}", "/")
+			g.labels = append(g.labels, labelAt{n.get("at").point(), name})
+			if page != nil {
+				if n.arg(0) == "global_label" {
+					page.global[name] = true
+				}
+				if n.arg(0) == "hierarchical_label" {
+					page.hierarchical[name] = true
+				}
+			}
 		case "junction":
 			g.junctions = append(g.junctions, n.get("at").point())
 		case "no_connect":
@@ -553,8 +705,15 @@ func (d *Document) readSch(root *expr) error {
 			return errors.New("bus mapping required")
 		}
 	}
+	if e := g.link(p); e != nil {
+		return e
+	}
+	assignUnits(p, units)
+	if e := mergeUnits(p); e != nil {
+		return e
+	}
 	placeMissing(p)
 	d.warn("原理图导入仅恢复连接，PCB 初始布局和封装为建议值")
-	return g.link(p)
+	return nil
 }
 func write(out *bytes.Buffer, format string, args ...any) { fmt.Fprintf(out, format, args...) }

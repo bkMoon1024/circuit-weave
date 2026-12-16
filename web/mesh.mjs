@@ -1,4 +1,4 @@
-import {endpoint,rotate,emission} from './playback.mjs'
+import {endpoint,rotate,emission,landings} from './playback.mjs'
 
 const pi=Math.PI, TAU=pi*2
 const brass='#efb95d', solder='#becbd0', plastic='#232c38'
@@ -29,13 +29,29 @@ export function heights(p,explode=0) {
     return current
   })
 }
-function meshBuilder(){
+const geometryLimit=Symbol('geometry limit')
+function meshBuilder(packed){
   const triangles=[]
+  let buffer=packed?new Float32Array(18432):null,offset=0
+  function vertex(p,color,k){
+    buffer[offset++]=p[0];buffer[offset++]=p[1];buffer[offset++]=p[2]
+    for(let i=0;i<3;i++)buffer[offset++]=Math.min(1,color[i]*k)
+  }
   const light=norm([-.45,-.6,1])
   function tri(a,b,c,color){
     const n=norm(cross(diff(b,a),diff(c,a)))
     const k=.65+.32*Math.max(0,dot(n,light))+.15*Math.abs(n[2])
-    triangles.push([a,b,c,mul(color,k)])
+    if(!packed){
+      if(triangles.length>=140000)throw geometryLimit
+      triangles.push([a,b,c,mul(color,k)])
+      return
+    }
+    if(offset+18>buffer.length){
+      if(buffer.length>=18*524288)throw geometryLimit
+      const larger=new Float32Array(buffer.length*2)
+      larger.set(buffer);buffer=larger
+    }
+    vertex(a,color,k);vertex(b,color,k);vertex(c,color,k)
   }
   function quad(a,b,c,d,color){tri(a,b,c,color);tri(a,c,d,color)}
   function box(center,w,d,h,rot,hex){
@@ -64,7 +80,7 @@ function meshBuilder(){
     const dx=b.x-a.x,dy=b.y-a.y
     box([(a.x+b.x)/2,(a.y+b.y)/2,z],Math.hypot(dx,dy)+.02,w,h,Math.atan2(dy,dx)*180/pi,hex)
   }
-  return {triangles,box,tube,line,tri,quad}
+  return {box,tube,line,tri,quad,output:()=>packed?{vertices:buffer.subarray(0,offset)}:{triangles}}
 }
 
 function component(mesh,c,z,side,sw,lit,quality,selected){
@@ -80,7 +96,7 @@ function component(mesh,c,z,side,sw,lit,quality,selected){
   const raise=(q,h)=>at(q,z+h*side)
   const plug=(h,r=.26)=>pts.forEach(q=>tube(raise(q,-.5),raise(q,h),r,solder,8))
   const span=Math.max(...c.pins.map(p=>Math.abs(p.offset.y)))
-  if(c.kind==='resistor'||c.kind==='inductor'||c.kind==='diode'){
+  if((c.kind==='resistor'||c.kind==='inductor'||c.kind==='diode')&&pts.length===2){
     const a=pts[0],b=pts[1],length=Math.hypot(b.x-a.x,b.y-a.y)
     const level=Math.min(1.6,length/3)
     plug(level)
@@ -134,13 +150,16 @@ function component(mesh,c,z,side,sw,lit,quality,selected){
   }
 }
 
-export function buildMesh(p,opt={}){
-  const mesh=meshBuilder()
+function generateMesh(p,opt,dense){
+  const mesh=meshBuilder(opt.packed)
   const {box,line,tube,quad}=mesh
   const zs=heights(p,opt.explode||0),n=p.layers.length
-  const quality=p.parts.length>150?8:24
   const visible=i=>!opt.hidden?.has(i)
   const count=p.tracks.length+p.parts.length+p.vias.length
+  const pads=p.parts.map(landings)
+  const workload=pads.reduce((total,arr)=>total+arr.reduce((m,pin)=>m+(pin.hole?n:1),0),count)
+  const simplified=dense||workload>850||p.parts.length>120
+  const quality=dense?5:simplified?8:24
   const selected=opt.selected
   const body=opt.transparent?false:opt.body!==false
   const drills=[]
@@ -150,8 +169,8 @@ export function buildMesh(p,opt={}){
     for(let j=0;j<steps;j++)poly.push({x:pt.x+Math.cos(TAU*j/steps)*r,y:pt.y+Math.sin(TAU*j/steps)*r})
     drills.push(poly)
   }
-  if(body&&count<420&&p.parts.reduce((sum,c)=>sum+c.pins.length,0)<500){
-    for(const c of p.parts)for(const pin of c.pins)if(pin.hole>0)bore(endpoint(c,pin),pin.hole/2)
+  if(!dense&&body&&count<420&&workload<900){
+    for(const [index,c] of p.parts.entries())for(const pin of pads[index])if(pin.hole>0)bore(endpoint(c,pin),pin.hole/2)
     for(const v of p.vias)if(v.start===0&&v.end===n-1)bore(v.at,v.hole/2)
   }
   const plane=(poly,z,thick,tint)=>{
@@ -192,6 +211,9 @@ export function buildMesh(p,opt={}){
       else if(i===0)plane(p.outline,-.08,-zs.at(-1)-.16,'#09634f')
     }
     if(opt.explode>0||!body||i===0)for(const ring of [p.outline,...p.cutouts||[]])for(let k=0;k<ring.length;k++)line(ring[k],ring[(k+1)%ring.length],.12,z,.07,outer?'#6bc1a6':'#7191a8')
+    for(const f of p.fills||[])if(f.layer===i){
+      for(const span of f.spans)line({x:span.x1,y:span.y},{x:span.x2,y:span.y},f.width,z,.04,f.net===opt.net?'#f8c45e':outer?'#227e6a':p.layers[i].color)
+    }
     for(const zone of p.zones||[])if(zone.layer===i){
       for(let k=0;k<zone.points.length;k++)line(zone.points[k],zone.points[(k+1)%zone.points.length],.2,z+.04,.06,zone.keepout?'#ff876b':p.layers[i].color)
     }
@@ -200,15 +222,16 @@ export function buildMesh(p,opt={}){
       const col=t.net===opt.net||t.id===selected?'#ffdf76':opt.explode||!body?p.layers[i].color:'#37a382'
       for(let j=1;j<t.points.length;j++)line(t.points[j-1],t.points[j],t.width,z,.07,col)
     }
-    for(const part of p.parts)for(const pin of part.pins){
+    if(opt.pads!==false)for(const [index,part] of p.parts.entries())for(const pin of pads[index]){
+      if(pin.mechanical)continue
       if(!pin.hole&&(part.bottom?n-1:0)!==i)continue
       const q=endpoint(part,pin)
       const color=pin.net===opt.net?'#ffdf65':brass
-      if(pin.shape==='rect')box(at(q,z),pin.width,pin.height,.14,part.angle,color)
+      if(pin.shape==='rect')box(at(q,z),pin.width,pin.height,.14,part.angle+(pin.angle||0),color)
       else tube(at(q,z-.06),at(q,z+.06),pin.width/2,color,quality,pin.width/2,pin.hole/2)
     }
   }
-  for(const v of p.vias){
+  if(opt.vias!==false)for(const v of p.vias){
     if(!zs.some((_,i)=>i>=v.start&&i<=v.end&&visible(i)))continue
     tube(at(v.at,zs[v.end]-.12),at(v.at,zs[v.start]+.12),v.width/2,brass,quality,v.width/2,v.hole/2)
   }
@@ -216,10 +239,24 @@ export function buildMesh(p,opt={}){
     if(c.dnp)continue
     const side=c.bottom?-1:1
     const z=c.bottom?zs.at(-1):0
-    if(count<600)component(mesh,c,z,side,opt.stimulus?.switches?.[c.id],emission(c,opt.solution),quality,c.id===selected)
-    else box(at(c.at,z+side*1.2),4,2,2.3,c.angle,c.id===selected?'#18bca3':plastic)
+    if(!simplified&&c.pins.length&&c.pins.length<180)component(mesh,c,z,side,opt.stimulus?.switches?.[c.id],emission(c,opt.solution),quality,c.id===selected)
+    else {
+      let x=.4,y=.5
+      for(const pin of c.pins){x=Math.max(x,Math.abs(pin.offset.x));y=Math.max(y,Math.abs(pin.offset.y))}
+      box(at(c.at,z+side*1.2),x*1.7,y*1.7+1,2.3,c.angle,c.id===selected?'#18bca3':plastic)
+    }
   }
-  return {triangles:mesh.triangles,zs}
+  return {...mesh.output(),zs,simplified}
+}
+
+export function buildMesh(p,opt={}){
+  const weight=p.tracks.length+p.vias.length*4+p.parts.reduce((n,c)=>n+(c.pins.length+(c.lands?.length||0))*p.layers.length,0)
+  const dense=weight>(opt.packed?6000:1800)
+  try{return generateMesh(p,opt,dense)}
+  catch(err){
+    if(err!==geometryLimit)throw err
+    return {limited:true,zs:heights(p,opt.explode||0),...(opt.packed?{vertices:new Float32Array(0)}:{triangles:[]})}
+  }
 }
 
 export class SolidRenderer {
@@ -261,9 +298,12 @@ export class SolidRenderer {
     this.mesh=mesh
     const g=this.gl
     if(!g)return
-    const data=new Float32Array(mesh.triangles.length*18)
-    let i=0
-    for(const tri of mesh.triangles)for(let j=0;j<3;j++){data.set(tri[j],i);data.set(tri[3],i+3);i+=6}
+    const data=mesh.vertices||new Float32Array(mesh.triangles.length*18)
+    if(!mesh.vertices){
+      let i=0
+      for(const tri of mesh.triangles)for(let j=0;j<3;j++){data.set(tri[j],i);data.set(tri[3],i+3);i+=6}
+    }
+    this.count=data.length/6
     g.bindBuffer(g.ARRAY_BUFFER,this.buffer);g.bufferData(g.ARRAY_BUFFER,data,g.STATIC_DRAW)
     for(let k=0;k<2;k++){g.enableVertexAttribArray(k);g.vertexAttribPointer(k,3,g.FLOAT,false,24,12*k)}
   }
@@ -289,7 +329,7 @@ export class SolidRenderer {
     g.uniform3fv(u('center'),cam.mid)
     g.uniform3f(u('scaling'),cam.zoom*2/width,-cam.zoom*2/height,-1/(Math.max(width,height)*4/cam.zoom))
     g.uniform2f(u('shift'),dx*2/width-1,1-dy*2/height);g.uniform1f(u('clipX'),clip)
-    g.drawArrays(g.TRIANGLES,0,this.mesh.triangles.length*3)
+    g.drawArrays(g.TRIANGLES,0,this.count)
   }
   destroy(){if(this.gl){this.gl.deleteBuffer(this.buffer);this.gl.deleteProgram(this.program)}}
 }

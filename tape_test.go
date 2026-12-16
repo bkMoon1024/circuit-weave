@@ -69,3 +69,19 @@ func TestLessonEvidence(t *testing.T) {
 		}
 	}
 }
+func TestTaskHistoryInvariant(t *testing.T) {
+	tr := Start(Example("led"))
+	submitted := Command{Op: "reply", Tasks: []string{"移动 R1", "检查"}}
+	if e := tr.Record("agent", "计划", submitted, nil); e != nil {
+		t.Fatal(e)
+	}
+	submitted.Tasks[0] = "external change"
+	sub, _ := tr.Prefix(1)
+	sub.Steps[1].Command.Tasks[1] = "edited"
+	if tr.Steps[1].Command.Tasks[0] != "移动 R1" || tr.Steps[1].Command.Tasks[1] != "检查" {
+		t.Fatal("aliased plan")
+	}
+	if e := tr.Record("student", "check", Command{Op: "check", Tasks: []string{"fake plan"}}, nil); e == nil || tr.Verify() != nil {
+		t.Fatal("invalid metadata poisoned the tape")
+	}
+}

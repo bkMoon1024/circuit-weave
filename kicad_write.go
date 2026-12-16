@@ -31,7 +31,8 @@ func footprint(out *bytes.Buffer, c Part, net map[string]int, standalone bool) {
 	if !standalone {
 		write(out, " (uuid %q) (at %s %d)\n", uid("fp/"+c.ID), xy(c.At), -c.Angle)
 	}
-	for i, f := range [][2]string{{"Reference", c.ID}, {"Value", c.Label}, {"CWKind", c.Kind}} {
+	for i, f := range [][2]string{{"Reference", c.ID}, {"Value", c.Label}, {"CWKind", c.Kind}, {"CWPorts", c.portString()}} {
+
 		l, hide := layer+".SilkS", ""
 		if i > 0 {
 			l = layer + ".Fab"
@@ -60,12 +61,18 @@ func footprint(out *bytes.Buffer, c Part, net map[string]int, standalone bool) {
 	if c.DNP {
 		write(out, " (attr dnp)\n")
 	}
-	for _, pin := range c.Pins {
+	for index, pin := range c.Pads() {
 		typ, layers, drill := "smd", fmt.Sprintf("%q %q %q", layer+".Cu", layer+".Paste", layer+".Mask"), ""
 		if pin.Hole > 0 {
 			typ = "thru_hole"
 			layers = `"*.Cu" "*.Mask"`
 			drill = "(drill " + fnum(pin.Hole) + ")"
+			if pin.Mechanical {
+				typ = "np_thru_hole"
+			}
+			if pin.Slot > 0 {
+				drill = "(drill oval " + fnum(pin.Hole) + " " + fnum(pin.Slot) + ")"
+			}
 		}
 		shape := pin.Shape
 		if shape != "rect" && shape != "oval" {
@@ -78,14 +85,17 @@ func footprint(out *bytes.Buffer, c Part, net map[string]int, standalone bool) {
 		if c.Bottom {
 			pos.X = -pos.X
 		}
-		write(out, " (pad %q %s %s (at %s %d) (size %s %s) %s (layers %s)", pin.Num, typ, shape, xy(pos), -c.Angle, fnum(pin.Width), fnum(pin.Height), drill, layers)
+		write(out, " (pad %q %s %s (at %s %d) (size %s %s) %s (layers %s)", pin.Num, typ, shape, xy(pos), -c.Angle-pin.Angle, fnum(pin.Width), fnum(pin.Height), drill, layers)
 		if !standalone && pin.Net != "" {
 			write(out, " (net %d %q)", net[pin.Net], pin.Net)
+		}
+		if pin.NC && !pin.Mechanical {
+			write(out, " (pintype %q)", "passive+no_connect")
 		}
 		if pin.Name != "" {
 			write(out, " (pinfunction %q)", pin.Name)
 		}
-		write(out, " (uuid %q))\n", uid("pad/"+c.ID+"/"+pin.Num))
+		write(out, " (uuid %q))\n", uid(fmt.Sprintf("pad/%s/%s/%d", c.ID, pin.Num, index)))
 	}
 	write(out, ")\n")
 }
@@ -194,7 +204,8 @@ func libSymbol(out *bytes.Buffer, c Part, standalone bool) {
 	}
 	w := func(f string, a ...any) { write(out, f, a...) }
 	w(" (symbol %q (pin_names (offset 0.5)) (in_bom yes) (on_board yes)\n", lib)
-	for i, k := range [][2]string{{"Reference", c.ID}, {"Value", c.Label}, {"Footprint", c.Footprint}, {"CWKind", c.Kind}} {
+	for i, k := range [][2]string{{"Reference", c.ID}, {"Value", c.Label}, {"Footprint", c.Footprint}, {"CWKind", c.Kind}, {"CWPorts", c.portString()}} {
+
 		hide := ""
 		if i > 0 {
 			hide = "(hide yes)"
@@ -211,7 +222,11 @@ func libSymbol(out *bytes.Buffer, c Part, standalone bool) {
 	if len(c.Pins) > 3 {
 		halfX = 7.62
 	}
-	w(" (symbol %q (rectangle (start -%s %s) (end %s -%s) (stroke (width 0.254) (type default)) (fill (type background))))\n", name+"_0_1", fnum(halfX), fnum(halfY), fnum(halfX), fnum(halfY))
+	if len(c.Glyph) > 0 {
+		writeGlyph(out, c, name)
+	} else {
+		w(" (symbol %q (rectangle (start -%s %s) (end %s -%s) (stroke (width 0.254) (type default)) (fill (type background))))\n", name+"_0_1", fnum(halfX), fnum(halfY), fnum(halfX), fnum(halfY))
+	}
 	w(" (symbol %q\n", name+"_1_1")
 	for _, pin := range c.Pins {
 		angle := 0
@@ -225,6 +240,9 @@ func libSymbol(out *bytes.Buffer, c Part, standalone bool) {
 			if pin.Symbol.Y < 0 {
 				angle = 270
 			}
+		}
+		if len(c.Glyph) > 0 {
+			angle, length = lead(c, pin)
 		}
 		w("  (pin passive line (at %s %s %d) (length %s) (name %q (effects (font (size 1 1)))) (number %q (effects (font (size 1 1)))))\n", fnum(pin.Symbol.X), fnum(-pin.Symbol.Y), angle, fnum(max(.1, length)), pin.Name, pin.Num)
 	}
@@ -243,7 +261,7 @@ func writeLibrary(p Project, kind string) []byte {
 	}
 	return out.Bytes()
 }
-func writeSch(p Project) ([]byte, error) {
+func writeSch(p Project, lines []diagramLine) ([]byte, error) {
 	var out bytes.Buffer
 	w := func(f string, a ...any) { write(&out, f, a...) }
 	root := uid("root/" + p.Title)
@@ -257,7 +275,8 @@ func writeSch(p Project) ([]byte, error) {
 			return nil, fmt.Errorf("%s: schematic angles must be multiples of 90°", c.ID)
 		}
 		w(" (symbol (lib_id %q) (at %s %d) (unit 1) (in_bom yes) (on_board yes) (dnp %s) (uuid %q)\n", "CW:CW_"+singleName(c.ID), xy(c.Sch), (360-c.SchAngle%360)%360, map[bool]string{true: "yes", false: "no"}[c.DNP], uid("sym/"+c.ID))
-		for i, k := range [][2]string{{"Reference", c.ID}, {"Value", c.Label}, {"Footprint", c.Footprint}, {"CWKind", c.Kind}} {
+		for i, k := range [][2]string{{"Reference", c.ID}, {"Value", c.Label}, {"Footprint", c.Footprint}, {"CWKind", c.Kind}, {"CWPorts", c.portString()}} {
+
 			hide := ""
 			if i >= 2 {
 				hide = "(hide yes)"
@@ -280,6 +299,9 @@ func writeSch(p Project) ([]byte, error) {
 				w(" (label %q (at %s 0) (effects (font (size 1.27 1.27)) (justify left bottom)) (uuid %q))\n", pin.Net, pos, id)
 			}
 		}
+	}
+	for i, l := range lines {
+		w(" (wire (pts (xy %s) (xy %s)) (stroke (width 0) (type default)) (uuid %q))\n", xy(l.a), xy(l.b), uid(fmt.Sprintf("wire/%s/%d", l.net, i)))
 	}
 	w(" (sheet_instances (path \"/\" (page \"1\"))))\n")
 	return out.Bytes(), nil

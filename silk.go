@@ -35,7 +35,7 @@ func validMarks(marks []Mark) bool {
 		if m.Text != "" {
 			minN = 1
 		}
-		if !validatePoints(m.Points, minN) || !positive(m.Width) || !textOK(m.Text, 1024) || !textOK(m.Role, 32) || m.Text != "" && !positive(m.Size) {
+		if !validatePoints(m.Points, minN) || !positive(m.Width) || !textOK(strings.ReplaceAll(m.Text, "\n", " "), 1024) || !textOK(m.Role, 32) || m.Text != "" && !positive(m.Size) {
 			return false
 		}
 		count += len(m.Points)
@@ -53,7 +53,7 @@ func (k *expr) silkMark(part *Part) (Mark, bool) {
 	} else if k.get("width") != nil {
 		m.Width = k.get("width").num(1)
 	}
-	if m.Width == 0 {
+	if m.Width >= -.000001 && m.Width <= 0 {
 		m.Width = .15
 	}
 	key := strings.TrimPrefix(strings.TrimPrefix(k.arg(0), "fp_"), "gr_")

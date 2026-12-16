@@ -9,6 +9,14 @@ test('only LEDs emit light and current controls brightness',()=>{
  assert.ok(emission({id:'D1',kind:'led'},sol)>emission({id:'D2',kind:'led'},sol))
 })
 const measured={volts:{OUT:3,VCC:5},current:{D1:0},power:{D1:0},probe:'OUT',traces:{D1:[{i:.01,p:.02},{i:0,p:0}]},wave:[{t:0,v:1},{t:1,v:3}]}
+test('channels share time and voltage axes and the cursor uses actual captured values',()=>{
+ const two={...measured,channels:{OUT:[1,3],VIN:[-1,5]}}
+ assert.deepEqual(readSample(two,0).volts,{OUT:1,VIN:-1})
+ assert.equal((waveChart(two).match(/<polyline/g)||[]).length,2)
+ assert.match(waveChart(two),/VIN/)
+ assert.match(readout(readSample(two,0)),/-1 <small>V/)
+ assert.doesNotMatch(waveChart({...two,channels:{'<x>':[1,0]}}),/<x>/)
+})
 test('probe cursor uses only recorded samples, with static end-state preserved',()=>{
  const v=readSample(measured,0)
  assert.equal(v.volts.OUT,1)

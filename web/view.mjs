@@ -1,4 +1,4 @@
-import {effectsFor,endpoint,emission} from './playback.mjs'
+import {effectsFor,endpoint,emission,landings} from './playback.mjs'
 import {drawPCB,drawFootprint} from './pcb.mjs'
 import {SolidRenderer,buildMesh,camera,heights} from './mesh.mjs'
 
@@ -46,6 +46,23 @@ function nearestSegment(p,a,b) {
 }
 function sym(c,o,s,selected,on,lit) {
   const color=selected?gold:ink
+  if(o.glyph?.length){
+    for(const m of o.glyph){
+      if(!m.text)line(c,m.points.map(p=>({x:p.x*s,y:p.y*s})),color,Math.max(1,m.width*s))
+    }
+    return
+  }
+  if(o.pins.length===2){
+    const [a,b]=o.pins.map(p=>p.symbol)
+    const length=dist(a,b)
+    if(length>.01){
+      c.translate((a.x+b.x)*s/2,(a.y+b.y)*s/2)
+      c.rotate(Math.atan2(b.y-a.y,b.x-a.x))
+      const span=Math.max(length,15.24)
+      s*=length/span
+      o={...o,pins:[{symbol:{x:-span/2}},{symbol:{x:span/2}}]}
+    }
+  }
   const width=Math.max(1.2,Math.min(s*.35,2.7))
   c.strokeStyle=color;c.lineWidth=width;c.lineCap='round';c.lineJoin='round'
   const l=(a,col=color)=>line(c,a.map(([x,y])=>({x:x*s,y:y*s})),col,width)
@@ -85,9 +102,9 @@ function sym(c,o,s,selected,on,lit) {
   }
 }
 export class CircuitView{
-  constructor(host,{onPick=()=>{},onMove=()=>{},onPoint=()=>{},onHover=()=>{},onZoom=()=>{}}={}){
+  constructor(host,{onPick=()=>{},onMove=()=>{},onPoint=()=>{},onHover=()=>{},onZoom=()=>{},onPan=()=>{}}={}){
     this.host=host
-    this.events={onPick,onMove,onPoint,onHover,onZoom}
+    this.events={onPick,onMove,onPoint,onHover,onZoom,onPan}
     const layer=()=>{
       const el=document.createElement('canvas')
       el.style.cssText='position:absolute;inset:0;width:100%;height:100%;pointer-events:none;'
@@ -155,7 +172,7 @@ export class CircuitView{
       d.last=pos;d.preview=true;this.paintOverlay()
     }else if(s.mode==='3d'&&!d.forcePan){
       s.yaw+=dx*.009;s.pitch=Math.min(3.1,Math.max(.04,s.pitch+dy*.008));this.draw()
-    }else{s.dx+=dx;s.dy+=dy;this.draw()}
+    }else{s.dx+=dx;s.dy+=dy;this.draw();this.events.onPan(s.dx,s.dy)}
     d.last=pos
   }
   cancelDrag(){this.drag=null;this.paintOverlay()}
@@ -199,7 +216,9 @@ export class CircuitView{
     const p=this.p,s=this.state,c=this.ctx,w=this.w,h=this.h
     this.sch=s.mode==='sch';this.targets=[]
     this.ox=w/2+s.dx;this.oy=h/2+s.dy
-    const bounds=boxOf(this.sch&&p.parts.length?p.parts.flatMap(a=>[a.sch,...a.pins.map(b=>endpoint(a,b,true))]):p.outline)
+    this.pageParts=this.sch&&s.sheet?p.parts.filter(c=>(c.sheet||'/')===s.sheet):p.parts
+    if(!this.pageParts.length)this.pageParts=p.parts
+    const bounds=boxOf(this.sch&&this.pageParts.length?this.pageParts.flatMap(a=>[a.sch,...a.pins.map(b=>endpoint(a,b,true))]):s.fitPoints||p.outline)
     this.mid=bounds.mid
     const {w:pw,h:ph}=bounds
     this.zs=heights(p,s.explode)
@@ -231,8 +250,13 @@ export class CircuitView{
   drawSolid(){
     const {p,state:s,ctx:c,scale,zs}=this
     if(!this.renderer)this.renderer=new SolidRenderer(this.solid)
-    if(!this.mesh){this.mesh=buildMesh(p,s);this.renderer.set(this.mesh)}
+    if(!this.mesh){this.mesh=buildMesh(p,{...s,packed:!!this.renderer.gl});this.renderer.set(this.mesh)}
     this.renderer.draw(this.cam,this.w,this.h,this.ox,this.oy,s.clipX)
+    if(this.mesh.limited){
+      text(c,{x:this.w/2,y:this.h/2},'模型过大，请隐藏非必要层或使用 PCB 2D',ink,14)
+      return
+    }
+    if(this.mesh.simplified)text(c,{x:14,y:this.h-38},'简化封装预览',slate,12,'left')
     if(s.parts!==false)for(const part of p.parts){
       if(part.dnp||part.at.x>s.clipX)continue
       const sign=part.bottom?-1:1,base=part.bottom?zs.at(-1):0
@@ -240,7 +264,7 @@ export class CircuitView{
       this.targets.push({id:part.id,type:'part',at:center,radius:Math.max(10,scale*4.4)})
       const light=emission(part,s.solution)
       if(light>0){c.save();c.globalAlpha=light;glow(c,center,Math.min(60,scale*4.7),'#ff6133');c.restore()}
-      if(s.labels&&scale>2){
+      if(s.labels&&scale>2&&(!this.mesh.simplified||scale>7||part.id===s.selected)){
         const at=offset(center,0,-Math.min(48,scale*4.4)-10)
         line(c,[offset(center,0,-3),offset(at,0,9)],'#a5c9cb9c')
         const width=10+part.id.length*7.5
@@ -251,10 +275,10 @@ export class CircuitView{
   }
   netPoints(sch) {
     const nets=new Map(),refs=new Map()
-    for(const part of this.p.parts)for(const pin of part.pins){
+    for(const part of (sch?this.pageParts:this.p.parts))for(const pin of (sch?part.pins:landings(part))){
       const ref=part.id+'.'+pin.num,at=this.project(endpoint(part,pin,sch))
       const d={part,pin,ref,at}
-      refs.set(ref,d)
+      refs.set(refs.has(ref)?ref+'@'+refs.size:ref,d)
       if(pin.net){
         if(!nets.has(pin.net))nets.set(pin.net,[])
         nets.get(pin.net).push(d)
@@ -265,7 +289,8 @@ export class CircuitView{
   drawDiagram(){
     const {ctx:c,state:s,scale:k,p}=this
     const {nets,refs}=this.netPoints(true)
-    const byNet=new Map()
+    const byNet=new Map(),named=new Set()
+    const annotations=[]
     for(const w of p.wires||[]){
       const name=refs.get(w.from)?.pin.net
       if(!byNet.has(name))byNet.set(name,[])
@@ -275,12 +300,13 @@ export class CircuitView{
       const explicit=byNet.get(net)||[]
       const sets=new Map(pins.map(a=>[a.ref,a.ref]))
       const root=k=>{while(sets.get(k)!==k){sets.set(k,sets.get(sets.get(k)));k=sets.get(k)}return k}
-      const connect=(a,b,points=[])=>{
+      const connect=(a,b,points=[],labels=false)=>{
         if(!a||!b)return
         if(!sets.has(a.ref)||!sets.has(b.ref))return
         const x=root(a.ref),y=root(b.ref)
         if(x===y)return
         sets.set(y,x)
+        if(labels||a.part.sheet!==b.part.sheet){named.add(a.ref);named.add(b.ref);return}
         const mid=(a.at.x+b.at.x)/2
         let path=points.length?points.map(v=>this.project(v)):[{x:mid,y:a.at.y},{x:mid,y:b.at.y}]
         if(!points.length&&Math.abs(a.at.x-b.at.x)>1&&Math.abs(a.at.y-b.at.y)>1){
@@ -292,17 +318,32 @@ export class CircuitView{
         line(c,pts,'#112531',4.6);line(c,pts,color,net===s.net?3:1.75)
         for(let i=1;i<pts.length;i++)this.targets.push({type:'net',id:net,net,at:pts[i-1],b:pts[i],radius:4})
       }
-      for(const w of explicit)connect(refs.get(w.from),refs.get(w.to),w.points)
+      for(const w of explicit)connect(refs.get(w.from),refs.get(w.to),w.points,w.named)
       for(let i=1;i<pins.length;i++)connect(pins[i-1],pins[i])
     }
-    for(const part of p.parts){
+    for(const part of this.pageParts){
       const at=this.project(part.sch)
       const active=part.id===s.selected
       c.save();c.translate(at.x,at.y);c.rotate((part.schAngle||0)*Math.PI/180)
       sym(c,part,k,active,s.stimulus?.switches?.[part.id],emission(part,s.solution))
       c.restore()
+      if(part.glyph?.length){
+        const world=q=>this.project(endpoint(part,{symbol:q},true))
+        let unit=0
+        for(const m of part.glyph){
+          if(!m.text)continue
+          const ref=m.role==='reference',value=m.role==='value',pin=m.role==='pin-name'
+          if(!s.labels||pin&&k<7||value&&(k<5||part.label.length>18&&k<9)||k<1.6&&!active)continue
+          const font=Math.min(ref?17:14,Math.max(ref?10:8,k*m.size))
+          const suffix=ref&&part.units?.length>1?String.fromCharCode(65+(unit++%26)):''
+          annotations.push({at:world(m.points[0]),str:ref?part.id+suffix:value?part.label:m.text,color:active?gold:ref?ink:'#a1c4ce',font,priority:active?0:ref?1:value?3:4})
+        }
+        const centers=part.units?.length?part.units.map(u=>world(u.offset)):[at]
+        for(const pos of centers)this.targets.push({id:part.id,type:'part',at:pos,radius:Math.max(6,Math.min(6*k,k*3.4))})
+        continue
+      }
       if(s.labels){
-        const tall=part.schAngle%180!==0
+        const tall=part.pins.length===2?Math.abs(endpoint(part,part.pins[0],true).x-endpoint(part,part.pins[1],true).x)<.01:part.schAngle%180!==0
         const dy=part.pins.length>3?Math.max(...part.pins.map(pin=>Math.abs(pin.symbol.y)))+4.6:5.4
         const label=tall?offset(at,4.7*k,0):offset(at,0,-dy*k)
         text(c,label,part.id,active?gold:ink,Math.max(11,Math.min(16,k*2.25)),tall?'left':'center',true)
@@ -316,8 +357,24 @@ export class CircuitView{
       this.targets.push({type:'pin',id:d.part.id,ref:d.ref,net:d.pin.net,at:d.at,radius:8})
     }
     if(s.labels&&k>2.6)for(const [name,pins] of nets){
-      const a=pins[0].at
-      text(c,offset(a,-6,-10),name,name===s.net?gold:'#7bbcb5',10,'right')
+      if(name!==s.net&&/(^|\/)N\$\d+$/.test(name))continue
+      const labelled=pins.filter(pin=>named.has(pin.ref))
+      for(const pin of labelled.length?labelled:[pins[0]]){
+        const right=pin.at.x>=this.project(pin.part.sch).x
+        annotations.push({at:offset(pin.at,right?5:-5,-9),str:name,color:name===s.net?gold:'#7bbcb5',font:10,align:right?'left':'right',priority:name===s.net?0:2})
+      }
+    }
+    const cells=new Set()
+    for(const a of annotations.sort((x,y)=>x.priority-y.priority)){
+      if(a.at.x<0||a.at.x>this.w||a.at.y<0||a.at.y>this.h)continue
+      c.font=a.font+'px "Segoe UI","Microsoft YaHei",sans-serif'
+      const w=c.measureText(a.str).width+4
+      const x=a.at.x-(a.align==='right'?w:a.align==='left'?0:w/2)
+      const used=[]
+      for(let i=Math.floor(x/6);i<=Math.floor((x+w)/6);i++)for(let j=Math.floor((a.at.y-a.font/2)/5);j<=Math.floor((a.at.y+a.font/2)/5);j++)used.push(i+','+j)
+      if(used.some(k=>cells.has(k)))continue
+      for(const k of used)cells.add(k)
+      text(c,a.at,a.str,a.color,a.font,a.align,a.priority<=1)
     }
   }
   drawBoard(){drawPCB(this)}

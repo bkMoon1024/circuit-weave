@@ -211,18 +211,18 @@ func route(p *Project, target string, prefer int) error {
 			continue
 		}
 		refs := nets[net]
-		if len(refs) < 2 {
+		terms := []terminal{}
+		for _, ref := range refs {
+			terms = append(terms, p.physicalTerms(ref)...)
+		}
+		if len(terms) < 2 {
 			continue
 		}
-		if len(refs) > 512 {
+		if len(terms) > 512 {
 			return errors.New("net too large for interactive router")
 		}
-		terms := make([]terminal, len(refs))
-		for i, ref := range refs {
-			terms[i] = p.term(ref)
-		}
-		dist := make([]float64, len(refs))
-		nearest := make([]int, len(refs))
+		dist := make([]float64, len(terms))
+		nearest := make([]int, len(terms))
 		for i := range dist {
 			dist[i] = math.Inf(1)
 		}

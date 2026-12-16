@@ -78,6 +78,8 @@ func readZip(b []byte) (Document, error) {
 		return Document{}, errors.New("invalid or oversized design archive")
 	}
 	var files []Document
+	sheets := map[string]*expr{}
+	seen := map[string]bool{}
 	size := 0
 	var ignored []string
 	for _, f := range r.File {
@@ -88,6 +90,11 @@ func readZip(b []byte) (Document, error) {
 		if f.FileInfo().IsDir() {
 			continue
 		}
+		name = path.Clean(name)
+		if seen[name] {
+			return Document{}, errors.New("duplicate archive member")
+		}
+		seen[name] = true
 		if f.UncompressedSize64 > uint64(maxInput-size) {
 			return Document{}, errors.New("archive exceeds limit")
 		}
@@ -107,9 +114,27 @@ func readZip(b []byte) (Document, error) {
 		if e != nil || bytes.HasPrefix(data, []byte("PK")) || len(data) > maxInput {
 			return Document{}, errors.New("invalid or nested design file")
 		}
+		if strings.EqualFold(path.Ext(name), ".kicad_sch") {
+			root, e := parseKiCad(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")))
+			if e != nil {
+				return Document{}, fmt.Errorf("%s: %w", name, e)
+			}
+			if root.arg(0) != "kicad_sch" {
+				return Document{}, errors.New("invalid KiCad sheet")
+			}
+			sheets[name] = root
+			continue
+		}
 		d, e := Import(name, data)
 		if e != nil {
 			return Document{}, fmt.Errorf("%s: %w", name, e)
+		}
+		files = append(files, d)
+	}
+	if len(sheets) > 0 {
+		d, err := readSheets(sheets)
+		if err != nil {
+			return Document{}, err
 		}
 		files = append(files, d)
 	}
@@ -148,6 +173,8 @@ func Merge(a, b Document) (Document, error) {
 		}
 		c.Sch = sc.Sch
 		c.SchAngle = sc.SchAngle
+		c.Glyph = cloneMarks(sc.Glyph)
+		c.Units = sc.Clone().Units
 		c.Sheet = sc.Sheet
 		for j := range c.Pins {
 			q := sc.Pin(c.Pins[j].Num)
@@ -173,6 +200,14 @@ func Export(p Project, format string) (File, error) {
 		return File{}, e
 	}
 	out := File{Warnings: []string{}}
+	var lines []diagramLine
+	if format == "kicad_sch" || format == "easyeda_sch" {
+		var named int
+		lines, named = p.exportWires()
+		if named > 0 {
+			out.Warnings = append(out.Warnings, fmt.Sprintf("%d 处连接使用同名网络标签，避免图上连线歧义。", named))
+		}
+	}
 	var err error
 	switch format {
 	case "kicad_pcb":
@@ -180,10 +215,10 @@ func Export(p Project, format string) (File, error) {
 		out.Data, err = writeBoard(p)
 	case "kicad_sch":
 		out.Name = "schematic.kicad_sch"
-		out.Data, err = writeSch(p)
+		out.Data, err = writeSch(p, lines)
 	case "easyeda_pcb", "easyeda_sch":
 		out.Name = format + ".json"
-		out.Data, err = writeEasy(p, format == "easyeda_pcb")
+		out.Data, err = writeEasy(p, format == "easyeda_pcb", lines)
 	case "kicad_mod", "kicad_sym":
 		if len(p.Parts) == 0 || format == "kicad_mod" && len(p.Parts) != 1 {
 			return File{}, errors.New("select one part for footprint export")
@@ -197,7 +232,7 @@ func Export(p Project, format string) (File, error) {
 		return File{}, err
 	}
 	if strings.HasSuffix(format, "sch") {
-		out.Warnings = append(out.Warnings, "输出单页原理图，连接用端点网络标签表达，不包含 PCB 和仿真状态。")
+		out.Warnings = append(out.Warnings, "输出单页原理图，以导线和网络标签表达连接，不包含 PCB 和仿真状态。")
 	}
 	if strings.HasSuffix(format, "pcb") {
 		out.Warnings = append(out.Warnings, "输出板级设计。制造规则、铺铜和封装需在目标软件复核。")
@@ -242,6 +277,11 @@ func imported(id, kind, label, footprint string, at Point) Part {
 		kind = inferKind(id, label, footprint)
 	}
 	c := Make(kind, id, at)
+	if label == "" && Unit(c.Kind) != "" {
+		c.Value = 0
+		c.Label = "未标值"
+		c.Model = ""
+	}
 	if label != "" {
 		c.Label = label
 		if v, ok := ParseValue(label); ok {
@@ -283,6 +323,7 @@ type labelAt struct {
 }
 type edge struct{ a, b Point }
 type graph struct {
+	page      *sheetPage
 	labels    []labelAt
 	junctions []Point
 	wires     []edge
@@ -320,6 +361,21 @@ func (g graph) link(p *Project) error {
 	for _, pt := range g.nc {
 		index(pt)
 	}
+	if g.page != nil {
+		for _, tap := range g.page.ports {
+			index(tap.at)
+		}
+	}
+	for _, v := range pts {
+		if !v.valid() {
+			return errors.New("invalid schematic coordinate")
+		}
+	}
+	for _, l := range g.labels {
+		if !textOK(l.name, 256) || l.name == "" {
+			return errors.New("invalid network label")
+		}
+	}
 	if int64(len(pts))*int64(len(g.wires)) > 20000000 {
 		return errors.New("schematic topology limit")
 	}
@@ -327,18 +383,31 @@ func (g graph) link(p *Project) error {
 	for i := range u {
 		u[i] = i
 	}
-	for _, w := range g.wires {
-		for i, pt := range pts {
-			if pointDistance(pt, w.a, w.b) < .00001 {
-				u.join(i, index(w.a))
-			}
-		}
+	adj, err := g.paths(pts, u)
+	if err != nil {
+		return err
 	}
 	names := map[int]string{}
 	counts := map[int]int{}
+	if g.page != nil {
+		labels := map[string]int{}
+		for _, l := range g.labels {
+			at := index(l.at)
+			if k, ok := labels[l.name]; ok {
+				u.join(k, at)
+			}
+			labels[l.name] = at
+		}
+		for _, tap := range g.page.ports {
+			counts[u.find(index(tap.at))]++
+		}
+	}
 	for _, l := range g.labels {
 		k := u.find(index(l.at))
 		if names[k] != "" && names[k] != l.name {
+			if g.page != nil {
+				continue
+			}
 			return fmt.Errorf("conflicting labels %s / %s", names[k], l.name)
 		}
 		names[k] = l.name
@@ -346,6 +415,18 @@ func (g graph) link(p *Project) error {
 	for _, c := range p.Parts {
 		for _, pin := range c.Pins {
 			counts[u.find(index(c.Terminal(pin)))]++
+		}
+	}
+	if g.page != nil {
+		for _, l := range g.labels {
+			g.page.alias[l.name] = names[u.find(index(l.at))]
+		}
+		for _, tap := range g.page.ports {
+			n := u.find(index(tap.at))
+			if names[n] == "" && counts[n] > 1 {
+				names[n] = "N$" + strconv.Itoa(n+1)
+			}
+			tap.net = names[n]
 		}
 	}
 	for i := range p.Parts {
@@ -364,5 +445,5 @@ func (g graph) link(p *Project) error {
 			pin.Net = names[n]
 		}
 	}
-	return nil
+	return traceWires(p, ids, pts, adj)
 }

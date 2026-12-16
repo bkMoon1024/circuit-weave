@@ -19,7 +19,7 @@ func main() {
 	}
 }
 func run() error {
-	example := flag.String("example", "", "led, layers, rc, divider, logic, bank or timer")
+	example := flag.String("example", "", "led, layers, rc, divider, logic, bank, timer or clockdiv")
 	input := flag.String("in", "", "KiCad or EasyEDA Standard design")
 	export := flag.String("export", "", "kicad_pcb, kicad_sch, easyeda_pcb, easyeda_sch, kicad_mod, kicad_sym")
 	target := flag.String("out", "", "new output path, default stdout")

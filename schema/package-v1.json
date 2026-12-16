@@ -1,0 +1,325 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Circuit Weave component package v1",
+  "$ref": "#/$defs/Package",
+  "$defs": {
+    "Package": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "source",
+        "license",
+        "part"
+      ],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "source": {
+          "type": "string",
+          "maxLength": 400,
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "license": {
+          "type": "string",
+          "maxLength": 160,
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "part": {
+          "$ref": "#/$defs/Part"
+        }
+      }
+    },
+    "Point": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "x",
+        "y"
+      ],
+      "properties": {
+        "x": {
+          "type": "number",
+          "minimum": -100000,
+          "maximum": 100000
+        },
+        "y": {
+          "type": "number",
+          "minimum": -100000,
+          "maximum": 100000
+        }
+      }
+    },
+    "Mark": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "points",
+        "width"
+      ],
+      "properties": {
+        "points": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Point"
+          },
+          "maxItems": 20000,
+          "minItems": 1
+        },
+        "width": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 1000
+        },
+        "bottom": {
+          "type": "boolean"
+        },
+        "text": {
+          "type": "string",
+          "maxLength": 1024,
+          "minLength": 0
+        },
+        "role": {
+          "type": "string",
+          "maxLength": 32,
+          "minLength": 0
+        },
+        "size": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 1000
+        },
+        "angle": {
+          "type": "integer"
+        }
+      }
+    },
+    "Pin": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "num",
+        "offset",
+        "symbol",
+        "width",
+        "height"
+      ],
+      "properties": {
+        "angle": {
+          "type": "integer",
+          "minimum": -360,
+          "maximum": 360
+        },
+        "slot": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1000
+        },
+        "mechanical": {
+          "type": "boolean"
+        },
+        "num": {
+          "type": "string",
+          "maxLength": 64,
+          "minLength": 1
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 256,
+          "minLength": 0
+        },
+        "net": {
+          "const": ""
+        },
+        "nc": {
+          "type": "boolean"
+        },
+        "offset": {
+          "$ref": "#/$defs/Point"
+        },
+        "symbol": {
+          "$ref": "#/$defs/Point"
+        },
+        "width": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 1000
+        },
+        "height": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 1000
+        },
+        "hole": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1000
+        },
+        "shape": {
+          "type": "string",
+          "maxLength": 32,
+          "minLength": 0
+        }
+      }
+    },
+    "UnitPosition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "unit",
+        "offset",
+        "pins"
+      ],
+      "properties": {
+        "unit": {
+          "type": "string",
+          "maxLength": 64,
+          "minLength": 0
+        },
+        "offset": {
+          "$ref": "#/$defs/Point"
+        },
+        "pins": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1
+          },
+          "maxItems": 2048,
+          "minItems": 0
+        }
+      }
+    },
+    "Part": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "kind",
+        "label",
+        "value",
+        "footprint",
+        "at",
+        "sch",
+        "angle",
+        "schAngle",
+        "pins"
+      ],
+      "properties": {
+        "glyph": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Mark"
+          },
+          "maxItems": 65000,
+          "minItems": 0
+        },
+        "ports": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1
+          },
+          "maxItems": 2048,
+          "minItems": 0,
+          "uniqueItems": true
+        },
+        "lands": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Pin"
+          },
+          "maxItems": 4096,
+          "minItems": 0
+        },
+        "units": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/UnitPosition"
+          },
+          "maxItems": 256,
+          "minItems": 0
+        },
+        "silk": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Mark"
+          },
+          "maxItems": 65000,
+          "minItems": 0
+        },
+        "id": {
+          "const": ""
+        },
+        "kind": {
+          "type": "string",
+          "maxLength": 64,
+          "minLength": 1
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 256,
+          "minLength": 0
+        },
+        "value": {
+          "type": "number",
+          "minimum": -10000000000000000,
+          "maximum": 10000000000000000
+        },
+        "footprint": {
+          "type": "string",
+          "maxLength": 256,
+          "minLength": 0
+        },
+        "at": {
+          "const": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        "sch": {
+          "const": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        "angle": {
+          "const": 0
+        },
+        "schAngle": {
+          "const": 0
+        },
+        "bottom": {
+          "const": false
+        },
+        "locked": {
+          "const": false
+        },
+        "pins": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Pin"
+          },
+          "maxItems": 2048,
+          "minItems": 1
+        },
+        "sheet": {
+          "const": ""
+        },
+        "model": {
+          "type": "string",
+          "maxLength": 256,
+          "minLength": 0
+        },
+        "dnp": {
+          "const": false
+        }
+      }
+    }
+  }
+}
