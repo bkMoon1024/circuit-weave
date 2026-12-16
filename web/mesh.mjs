@@ -1,0 +1,273 @@
+import {endpoint,rotate} from './playback.mjs'
+
+const pi=Math.PI, TAU=pi*2
+const brass='#efb95d', solder='#becbd0', plastic='#232c38'
+const tone=(hex,scale=1)=>{
+  const raw=parseInt(hex.slice(1),16)
+  return [raw>>16,raw>>8&255,raw&255].map(x=>Math.min(1,x*scale/255))
+}
+const mix=(a,b,k)=>a.map((x,i)=>x*(1-k)+b[i]*k)
+const mul=(v,k)=>v.map(x=>Math.min(1,x*k))
+const at=(pt,z)=>[pt.x,pt.y,z]
+const norm=v=>{const s=Math.hypot(...v)||1;return v.map(a=>a/s)}
+const diff=(a,b)=>a.map((x,i)=>x-b[i])
+const dot=(a,b)=>a.reduce((s,x,i)=>s+x*b[i],0)
+const cross=([x,y,z],[a,b,c])=>[y*c-z*b,z*a-x*c,x*b-y*a]
+
+export function camera(yaw,pitch,mid,zoom=1){
+  const c=Math.cos(yaw),s=Math.sin(yaw),h=Math.sin(pitch),v=Math.cos(pitch)
+  const axis=[[c,-s,0],[s*v,c*v,-h],[s*h,c*h,v]]
+  const project=p=>{const q=diff(p,mid);return axis.map(a=>dot(a,q)*zoom)}
+  return {axis,mid,zoom,project}
+}
+
+export function heights(p,explode=0) {
+  let z=0
+  return p.layers.map((layer,i)=>{
+    const current=z
+    if(i<p.layers.length-1)z-=layer.copper+layer.gap+explode
+    return current
+  })
+}
+function meshBuilder(){
+  const triangles=[]
+  const light=norm([-.45,-.6,1])
+  function tri(a,b,c,color){
+    const n=norm(cross(diff(b,a),diff(c,a)))
+    const k=.65+.32*Math.max(0,dot(n,light))+.15*Math.abs(n[2])
+    triangles.push([a,b,c,mul(color,k)])
+  }
+  function quad(a,b,c,d,color){tri(a,b,c,color);tri(a,c,d,color)}
+  function box(center,w,d,h,rot,hex){
+    const points=Array.from({length:8},(_,i)=>{
+      const x=[-1,1,1,-1][i%4]*w/2,y=[-1,-1,1,1][i%4]*d/2
+      const o=rotate({x,y},rot)
+      return [center[0]+o.x,center[1]+o.y,center[2]+(i>=4?h/2:-h/2)]
+    })
+    const color=tone(hex)
+    for(const face of [[4,5,6,7],[3,2,1,0],[0,1,5,4],[1,2,6,5],[2,3,7,6],[3,0,4,7]])quad(...face.map(i=>points[i]),color)
+  }
+  function tube(a,b,r,hex,steps=16,end=r,inner=0){
+    const n=norm(diff(b,a)),u=norm(cross(n,Math.abs(n[2])>.95?[1,0,0]:[0,0,1])),v=cross(n,u)
+    const pt=(p,i,rad)=>p.map((z,j)=>z+rad*(u[j]*Math.cos(i*TAU/steps)+v[j]*Math.sin(i*TAU/steps)))
+    const color=tone(hex)
+    for(let i=0;i<steps;i++){
+      const a0=pt(a,i,r),a1=pt(a,i+1,r),b0=pt(b,i,end),b1=pt(b,i+1,end)
+      quad(a0,a1,b1,b0,color)
+      if(inner){
+        const i0=pt(a,i,inner),i1=pt(a,i+1,inner),j0=pt(b,i,inner),j1=pt(b,i+1,inner)
+        quad(b0,b1,j1,j0,color);quad(a1,a0,i0,i1,color);quad(i1,i0,j0,j1,mul(color,.6))
+      }else{tri(b,b0,b1,color);tri(a,a1,a0,color)}
+    }
+  }
+  function line(a,b,w,z,h,hex){
+    const dx=b.x-a.x,dy=b.y-a.y
+    box([(a.x+b.x)/2,(a.y+b.y)/2,z],Math.hypot(dx,dy)+.02,w,h,Math.atan2(dy,dx)*180/pi,hex)
+  }
+  return {triangles,box,tube,line,tri,quad}
+}
+
+function component(mesh,c,z,side,sw,lit,quality,selected){
+  const {box,tube}=mesh
+  const place=(x,y,h)=>{
+    const q=rotate({x:c.bottom?-x:x,y},c.angle)
+    return [c.at.x+q.x,c.at.y+q.y,z+side*h]
+  }
+  const cube=(x,y,h,w,d,t,color)=>box(place(x,y,h),w,d,t,c.angle,color)
+  const disk=(x,y,h,r,len,color,top=r)=>tube(place(x,y,h),place(x,y,h+len),r,color,quality,top)
+  const pts=c.pins.map(p=>endpoint(c,p))
+  const color=selected?'#00efd3':plastic
+  const raise=(q,h)=>at(q,z+h*side)
+  const plug=(h,r=.26)=>pts.forEach(q=>tube(raise(q,-.5),raise(q,h),r,solder,8))
+  const span=Math.max(...c.pins.map(p=>Math.abs(p.offset.y)))
+  if(c.kind==='resistor'||c.kind==='inductor'||c.kind==='diode'){
+    const a=pts[0],b=pts[1],length=Math.hypot(b.x-a.x,b.y-a.y)
+    const level=Math.min(1.6,length/3)
+    plug(level)
+    tube(raise(a,level),raise(b,level),.22,solder,8)
+    const t=(k)=>mix(raise(a,level),raise(b,level),k)
+    const stripe=(x,w,r,tint)=>tube(t(x),t(x+w),r,tint,quality)
+    const body=c.kind==='resistor'?'#68bcda':c.kind==='diode'?'#393c45':'#735247'
+    const r=Math.min(1.02,length*.22)
+    stripe(.16,.68,r,selected?'#41e5ca':body)
+    if(c.kind==='resistor'){
+      const colors=['#221f22','#763825','#e83d3a','#ff8428','#ffd744','#218858','#255bbc','#8c4bc0','#8b8b8b','#f9f7f4']
+      const [digits,pow]=Math.max(c.value,.001).toExponential(1).split('e')
+      const n=Number(pow)-1
+      ;[colors[+digits[0]],colors[+digits[2]],colors[n]||'#dfb557','#efc175'].forEach((col,i)=>stripe([.22,.33,.44,.70][i],.055,r+.025,col))
+    }else if(c.kind==='diode')stripe(.68,.07,r+.02,'#eee4db')
+    else for(let i=0;i<7;i++)stripe(.185+i*.09,.05,r+.12,'#bd6937')
+  }else if(c.kind==='led'){
+    plug(2.2)
+    const red=lit?'#ff3818':'#982e39'
+    disk(0,0,1.2,2.85,.8,selected?'#ffe6a9':red)
+    disk(0,0,2,2.5,3.65,red)
+    for(let j=0;j<5;j++){
+      const a=j*pi/10,b=(j+1)*pi/10
+      disk(0,0,5.65+2.5*Math.sin(a),2.5*Math.cos(a),2.5*(Math.sin(b)-Math.sin(a)),lit?'#ff7545':red,Math.max(.015,2.5*Math.cos(b)))
+    }
+  }else if(c.kind==='switch'){
+    plug(1.3);cube(0,0,1.4,7.7,5.8,2.5,color);cube(0,0,2.75,7.9,5.9,.35,solder)
+    cube(0,0,3.02,5.85,3.4,.27,'#141b25');cube(sw?1.28:-1.28,0,4.27,2.65,3,2.65,sw?'#1bd69c':'#e6ece9')
+    for(const i of [-1,1])for(const j of [-1,1])disk(3.2*i,2.23*j,2.91,.29,.2,plastic)
+  }else if(c.kind==='capacitor'){
+    plug(1.2);disk(0,0,.45,3.2,7.5,selected?'#00bbad':'#175681')
+    disk(0,0,7.95,3.04,.15,'#e1ddd1');cube(0,0,8.08,.18,5,.08,'#8b969f');cube(0,0,8.1,5,.18,.08,'#8b969f')
+    cube(2.98,0,4,.18,1.6,6,'#a8bcc9')
+  }else if(['source','sine','clock'].includes(c.kind)){
+    plug(2);cube(0,0,3.25,10.1,7.4,6.35,selected?'#13cfb9':'#157f9d')
+    for(const i of [-1,1]){
+      cube(2.54*i,3.65,3.14,3.4,.2,3.5,'#192b35')
+      disk(2.54*i,0,6.4,1.72,.2,plastic);disk(2.54*i,0,6.6,1.36,.3,solder)
+      cube(2.54*i,0,6.91,.37,2.25,.12,'#526170')
+    }
+  }else if(c.kind==='pin'||c.kind==='ground'){
+    plug(4,.66);disk(0,0,.22,1.42,.7,'#edb64b')
+  }else if(c.kind==='pot'){
+    plug(2);cube(0,0,2.45,8.6,7,4.5,'#216ca4');disk(0,0,4.7,2.35,1.6,'#f5c354');cube(0,0,6.35,3.6,.45,.12,plastic)
+  }else{
+    for(const q of pts){tube(raise(q,-.4),raise(q,1.7),.27,solder,6);tube(raise(q,1.7),mix(raise(q,1.7),place(0,0,2),.5),.3,solder,6)}
+    const w=Math.max(4,Math.max(...c.pins.map(p=>Math.abs(p.offset.x)))*1.72)
+    cube(0,0,2.25,w,span*2+3.5,2.85,color)
+    disk(-w/2+.8,-span-.65,3.68,.4,.05,'#bdb59b')
+    for(const y of [-.6,.6])cube(0,y,3.69,w*.54,.19,.04,'#9ba2aa')
+  }
+}
+
+export function buildMesh(p,opt={}){
+  const mesh=meshBuilder()
+  const {box,line,tube,quad,tri}=mesh
+  const zs=heights(p,opt.explode||0),n=p.layers.length
+  const quality=p.parts.length>150?8:24
+  const visible=i=>!opt.hidden?.has(i)
+  const count=p.tracks.length+p.parts.length
+  const selected=opt.selected
+  const body=opt.transparent?false:opt.body!==false
+  const plane=(poly,z,thick,tint)=>{
+    const top=poly.map(q=>at(q,z)),bottom=poly.map(q=>at(q,z-thick)),rgb=tone(tint)
+    const cross2=(a,b,c)=>(b[0]-a[0])*(c[1]-a[1])-(c[0]-a[0])*(b[1]-a[1])
+    const winding=poly.reduce((a,q,i)=>{const b=poly[(i+1)%poly.length];return a+q.x*b.y-b.x*q.y},0)
+    const indices=poly.map((_,i)=>i)
+    if(winding<0)indices.reverse()
+    for(let i=0;i<poly.length;i++){
+      const j=(i+1)%poly.length
+      quad(bottom[i],bottom[j],top[j],top[i],mul(rgb,.82))
+    }
+    let tries=0
+    while(indices.length>=3&&tries++<5000){
+      let cut=false
+      for(let j=0;j<indices.length;j++){
+        const a=indices[(j+indices.length-1)%indices.length],b=indices[j],c=indices[(j+1)%indices.length]
+        if(cross2(top[a],top[b],top[c])<0)continue
+        if(indices.some(k=>k!==a&&k!==b&&k!==c&&cross2(top[a],top[b],top[k])>0&&cross2(top[b],top[c],top[k])>0&&cross2(top[c],top[a],top[k])>0))continue
+        tri(top[a],top[b],top[c],rgb);tri(bottom[c],bottom[b],bottom[a],rgb);indices.splice(j,1);cut=true;break
+      }
+      if(!cut)break
+    }
+  }
+  for(let i=0;i<n;i++){
+    if(!visible(i))continue
+    const z=zs[i],outer=i===0||i===n-1
+    if(body){
+      if(opt.explode>0)plane(p.outline,z-.06,.28,outer?'#09634f':'#345667')
+      else if(i===0)plane(p.outline,-.08,-zs.at(-1)-.16,'#09634f')
+    }
+    if(opt.explode>0||!body||i===0)for(let k=0;k<p.outline.length;k++)line(p.outline[k],p.outline[(k+1)%p.outline.length],.12,z,.07,outer?'#6bc1a6':'#7191a8')
+    for(const t of p.tracks){
+      if(t.layer!==i)continue
+      const col=t.net===opt.net||t.id===selected?'#ffdf76':opt.explode||!body?p.layers[i].color:'#37a382'
+      for(let j=1;j<t.points.length;j++)line(t.points[j-1],t.points[j],t.width,z,.07,col)
+    }
+    for(const part of p.parts)for(const pin of part.pins){
+      if(!pin.hole&&(part.bottom?n-1:0)!==i)continue
+      const q=endpoint(part,pin)
+      const color=pin.net===opt.net?'#ffdf65':brass
+      if(pin.shape==='rect')box(at(q,z),pin.width,pin.height,.14,part.angle,color)
+      else tube(at(q,z-.06),at(q,z+.06),pin.width/2,color,quality,pin.width/2,pin.hole/2)
+    }
+  }
+  for(const v of p.vias){
+    if(!zs.some((_,i)=>i>=v.start&&i<=v.end&&visible(i)))continue
+    tube(at(v.at,zs[v.end]-.12),at(v.at,zs[v.start]+.12),v.width/2,brass,quality,v.width/2,v.hole/2)
+  }
+  if(opt.parts!==false)for(const c of p.parts){
+    if(c.dnp)continue
+    const side=c.bottom?-1:1
+    const z=c.bottom?zs.at(-1):0
+    if(count<600)component(mesh,c,z,side,opt.stimulus?.switches?.[c.id],opt.solution?.current?.[c.id]>.0003,quality,c.id===selected)
+    else box(at(c.at,z+side*1.2),4,2,2.3,c.angle,c.id===selected?'#18bca3':plastic)
+  }
+  return {triangles:mesh.triangles,zs}
+}
+
+export class SolidRenderer {
+  constructor(canvas){
+    this.canvas=canvas
+    this.gl=canvas.getContext('webgl2',{alpha:true,antialias:true,preserveDrawingBuffer:true})
+    const g=this.gl
+    if(!g)return
+    const shader=(kind,source)=>{
+      const s=g.createShader(kind);g.shaderSource(s,source);g.compileShader(s)
+      if(!g.getShaderParameter(s,g.COMPILE_STATUS))throw new Error(g.getShaderInfoLog(s))
+      return s
+    }
+    const program=g.createProgram()
+    const vs=shader(g.VERTEX_SHADER,`#version 300 es
+    layout(location=0) in vec3 point;
+    layout(location=1) in vec3 color;
+    uniform mat3 axes;
+    uniform vec3 center;
+    uniform vec3 scaling;
+    uniform vec2 shift;
+    out vec3 tint;
+    out float sectionX;
+    void main(){vec3 v=axes*(point-center);gl_Position=vec4(v*scaling+vec3(shift,0),1.0);tint=color;sectionX=point.x;}`)
+    const fs=shader(g.FRAGMENT_SHADER,`#version 300 es
+    precision highp float;
+    in vec3 tint;
+    in float sectionX;
+    uniform float clipX;
+    out vec4 result;
+    void main(){if(sectionX>clipX)discard;result=vec4(tint,1.0);}`)
+    g.attachShader(program,vs);g.attachShader(program,fs);g.linkProgram(program)
+    if(!g.getProgramParameter(program,g.LINK_STATUS))throw new Error(g.getProgramInfoLog(program))
+    g.deleteShader(vs);g.deleteShader(fs)
+    this.program=program;this.buffer=g.createBuffer()
+    g.useProgram(program);g.enable(g.DEPTH_TEST);g.depthFunc(g.LEQUAL)
+  }
+  set(mesh){
+    this.mesh=mesh
+    const g=this.gl
+    if(!g)return
+    const data=new Float32Array(mesh.triangles.length*18)
+    let i=0
+    for(const tri of mesh.triangles)for(let j=0;j<3;j++){data.set(tri[j],i);data.set(tri[3],i+3);i+=6}
+    g.bindBuffer(g.ARRAY_BUFFER,this.buffer);g.bufferData(g.ARRAY_BUFFER,data,g.STATIC_DRAW)
+    for(let k=0;k<2;k++){g.enableVertexAttribArray(k);g.vertexAttribPointer(k,3,g.FLOAT,false,24,12*k)}
+  }
+  draw(cam,width,height,dx,dy,clip=1e6){
+    const g=this.gl
+    if(!g){
+      const ctx=this.canvas.getContext('2d')
+      ctx.setTransform(this.canvas.width/width,0,0,this.canvas.height/height,0,0)
+      ctx.clearRect(0,0,width,height)
+      const tr=this.mesh.triangles.filter(t=>t[0][0]<=clip).map(t=>{
+        const a=t.slice(0,3).map(cam.project);return {a,c:t[3],d:a.reduce((s,v)=>s+v[2],0)}
+      }).sort((a,b)=>a.d-b.d)
+      for(const {a,c} of tr){
+        ctx.beginPath();for(const v of a)ctx.lineTo(v[0]+dx,v[1]+dy);ctx.closePath()
+        ctx.fillStyle=ctx.strokeStyle='rgb('+c.map(v=>Math.floor(v*255)).join(',')+')'
+        ctx.lineWidth=.5;ctx.fill();ctx.stroke()
+      }
+      return
+    }
+    const u=name=>g.getUniformLocation(this.program,name)
+    g.viewport(0,0,this.canvas.width,this.canvas.height);g.clear(g.COLOR_BUFFER_BIT|g.DEPTH_BUFFER_BIT)
+    g.uniformMatrix3fv(u('axes'),false,[0,1,2].flatMap(i=>cam.axis.map(a=>a[i])))
+    g.uniform3fv(u('center'),cam.mid)
+    g.uniform3f(u('scaling'),cam.zoom*2/width,-cam.zoom*2/height,-1/(Math.max(width,height)*4/cam.zoom))
+    g.uniform2f(u('shift'),dx*2/width-1,1-dy*2/height);g.uniform1f(u('clipX'),clip)
+    g.drawArrays(g.TRIANGLES,0,this.mesh.triangles.length*3)
+  }
+  destroy(){if(this.gl){this.gl.deleteBuffer(this.buffer);this.gl.deleteProgram(this.program)}}
+}

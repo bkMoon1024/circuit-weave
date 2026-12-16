@@ -1,0 +1,275 @@
+package weave
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+)
+
+// Tape retains one immutable snapshot per distinct design. Step 0 is the
+// starting state. Viewing any step does not execute a model or a command.
+type Tape struct {
+	Version int                `json:"version"`
+	States  map[string]Project `json:"states"`
+	Steps   []Step             `json:"steps"`
+}
+type Step struct {
+	Number   int       `json:"number"`
+	Revision int       `json:"revision"`
+	Hash     string    `json:"hash"`
+	Actor    string    `json:"actor"`
+	Text     string    `json:"text"`
+	Status   string    `json:"status"`
+	Detail   string    `json:"detail,omitempty"`
+	Command  Command   `json:"command"`
+	Stimulus *Stimulus `json:"stimulus,omitempty"`
+	Solution *Solution `json:"solution,omitempty"`
+	Report   *Report   `json:"report,omitempty"`
+	Related  int       `json:"related,omitempty"`
+	Task     string    `json:"task,omitempty"`
+}
+
+func Start(p Project) Tape {
+	h := p.Hash()
+	return Tape{Version: Version, States: map[string]Project{h: p.Clone()}, Steps: []Step{{Hash: h, Actor: "system", Text: "初始工程", Status: "ok", Command: Command{Op: "start"}}}}
+}
+func (t Tape) At(i int) (Project, error) {
+	if i < 0 || i >= len(t.Steps) {
+		return Project{}, errors.New("step out of range")
+	}
+	p, ok := t.States[t.Steps[i].Hash]
+	if !ok {
+		return Project{}, errors.New("snapshot missing")
+	}
+	return p.Clone(), nil
+}
+func (t Tape) Head() Project { p, _ := t.At(len(t.Steps) - 1); return p }
+func (t Tape) Verify() error {
+	if t.Version != Version || len(t.Steps) == 0 || len(t.States) == 0 {
+		return errors.New("invalid tape header")
+	}
+	for h, p := range t.States {
+		if h == "" || p.Hash() != h || p.Validate() != nil {
+			return fmt.Errorf("invalid state %s", h)
+		}
+	}
+	for i, s := range t.Steps {
+		if _, ok := t.States[s.Hash]; !ok || s.Number != i || s.Revision < 0 || s.Command.Op == "" || s.Actor == "" || !slices.Contains([]string{"ok", "rejected", "failed", "cancelled"}, s.Status) {
+			return fmt.Errorf("step %d: broken index", i)
+		}
+		if i == 0 {
+			if s.Revision != 0 || s.Command.Op != "start" {
+				return errors.New("invalid initial step")
+			}
+			continue
+		}
+		prev := t.Steps[i-1]
+		expected := prev.Revision
+		if s.Hash != prev.Hash {
+			expected++
+		}
+		if s.Revision != expected || s.Status == "rejected" && s.Hash != prev.Hash || s.Related < 0 || s.Related >= i {
+			return fmt.Errorf("step %d: inconsistent revision", i)
+		}
+	}
+	return nil
+}
+func (t Tape) history() ([]int, []int) {
+	var undo, redo []int
+	for i, s := range t.Steps {
+		if i == 0 || s.Revision == t.Steps[i-1].Revision {
+			continue
+		}
+		switch s.Command.Op {
+		case "undo":
+			if len(undo) > 0 {
+				redo = append(redo, undo[len(undo)-1])
+				undo = undo[:len(undo)-1]
+			}
+		case "redo":
+			if len(redo) > 0 {
+				undo = append(undo, redo[len(redo)-1])
+				redo = redo[:len(redo)-1]
+			}
+		default:
+			undo = append(undo, i)
+			redo = nil
+		}
+	}
+	return undo, redo
+}
+func (t Tape) CanUndo(actor string) bool {
+	a, _ := t.history()
+	return len(a) > 0 && t.Steps[a[len(a)-1]].Actor == actor
+}
+func (t *Tape) Record(actor, text string, c Command, in *Stimulus) error {
+	n := len(t.Steps)
+	if n == 0 {
+		return errors.New("no baseline")
+	}
+	prev := t.Steps[n-1]
+	p, ok := t.States[prev.Hash]
+	if !ok {
+		return errors.New("missing head")
+	}
+	step := Step{Number: n, Revision: prev.Revision, Hash: prev.Hash, Actor: actor, Text: text, Command: c, Status: "ok"}
+	next := p
+	var err error
+	switch c.Op {
+	case "note", "ask", "reply", "takeover", "handoff", "pause", "resume", "cancel", "submit", "plan", "feedback", "finish", "select":
+	case "check":
+		r := Check(p)
+		step.Report = &r
+		if r.Errors > 0 {
+			step.Status = "failed"
+		}
+		step.Detail = fmt.Sprintf("%d 个错误 · %d 处未布通 · 走线 %.2f mm", r.Errors, r.Unrouted, r.Length)
+	case "simulate":
+		if in == nil {
+			v := DefaultStimulus(p)
+			in = &v
+		}
+		step.Stimulus = in
+		var sol Solution
+		sol, err = Simulate(p, *in)
+		if err == nil {
+			step.Solution = &sol
+			step.Detail = fmt.Sprintf("%s 对 %s %.4g V", sol.Probe, sol.Reference, sol.Volts[sol.Probe])
+		}
+	case "undo", "redo":
+		undo, redo := t.history()
+		ix := undo
+		if c.Op == "redo" {
+			ix = redo
+		}
+		if len(ix) == 0 {
+			err = errors.New("没有可撤销或重做的变更")
+			break
+		}
+		pos := ix[len(ix)-1]
+		step.Related = pos
+		if actor == "agent" && t.Steps[pos].Actor != "agent" {
+			err = errors.New("Agent 不能撤销他人的修改")
+			break
+		}
+		if c.Op == "undo" {
+			pos--
+		}
+		next, err = t.At(pos)
+	default:
+		next, err = Apply(p, c)
+	}
+	if err != nil {
+		step.Status = "rejected"
+		step.Detail = err.Error()
+	} else if h := next.Hash(); h != step.Hash {
+		step.Revision++
+		step.Hash = h
+		t.States[h] = next
+	}
+	t.Steps = append(t.Steps, step)
+	return err
+}
+func (t Tape) Prefix(i int) (Tape, error) {
+	if _, err := t.At(i); err != nil {
+		return Tape{}, err
+	}
+	o := Tape{Version: t.Version, States: map[string]Project{}, Steps: slices.Clone(t.Steps[:i+1])}
+	for _, s := range o.Steps {
+		o.States[s.Hash] = t.States[s.Hash]
+	}
+	return o, nil
+}
+func Demonstrate(key string) (Tape, error) {
+	p := Example(key)
+	if len(p.Parts) == 0 {
+		return Tape{}, errors.New("unknown example")
+	}
+	start := p.Clone()
+	start.Parts = []Part{}
+	start.Tracks = []Track{}
+	start.Vias = []Via{}
+	start.Wires = []Wire{}
+	t := Start(start)
+	rec := func(text string, c Command) error { return t.Record("example", text, c, nil) }
+	for _, part := range p.Clone().Parts {
+		for i := range part.Pins {
+			part.Pins[i].Net = ""
+		}
+		if e := rec("放置 "+part.ID+" · "+part.Label, Command{Op: "place", ID: part.ID, Part: part, At: part.At}); e != nil {
+			return t, e
+		}
+	}
+	nets := p.Nets()
+	for _, name := range keys(nets) {
+		refs := nets[name]
+		if len(refs) == 1 {
+			if e := rec("标记网络 "+name, Command{Op: "label", From: refs[0], Net: name}); e != nil {
+				return t, e
+			}
+		}
+		for i := 1; i < len(refs); i++ {
+			if e := rec("连接 "+refs[i-1]+" 与 "+refs[i], Command{Op: "connect", From: refs[i-1], To: refs[i], Net: name}); e != nil {
+				return t, e
+			}
+		}
+	}
+	for _, v := range p.Vias {
+		if e := rec("放置过孔 "+v.ID, Command{Op: "via", ID: v.ID, Net: v.Net, At: v.At, Start: v.Start, End: v.End, Width: v.Width, Hole: v.Hole}); e != nil {
+			return t, e
+		}
+	}
+	for _, tr := range p.Tracks {
+		if e := rec("布线 "+tr.Net+" · "+p.Layers[tr.Layer].Name, Command{Op: "track", ID: tr.ID, Net: tr.Net, Layer: tr.Layer, Width: tr.Width, Points: tr.Points}); e != nil {
+			return t, e
+		}
+	}
+	if key == "led" || key == "layers" {
+		id := p.Tracks[0].ID
+		if key == "layers" {
+			id = p.Vias[0].ID
+		}
+		if e := rec("故障实验 · 移除 "+id, Command{Op: "remove", ID: id}); e != nil {
+			return t, e
+		}
+		if e := rec("检查断点并定位未连网络", Command{Op: "check"}); e != nil {
+			return t, e
+		}
+		if e := rec("撤销移除，恢复导电路径", Command{Op: "undo"}); e != nil {
+			return t, e
+		}
+	}
+	if e := rec("核对连接与设计规则", Command{Op: "check"}); e != nil {
+		return t, e
+	}
+	o := DefaultStimulus(p)
+	simulate := func(title string) error {
+		v := o
+		v.Switches = map[string]bool{}
+		for k, b := range o.Switches {
+			v.Switches[k] = b
+		}
+		return t.Record("example", title, Command{Op: "simulate"}, &v)
+	}
+	if len(o.Switches) > 0 {
+		if e := simulate("开关断开时测量"); e != nil {
+			return t, e
+		}
+		o.Switches["SW1"] = true
+		if key == "logic" {
+			if e := simulate("只闭合 SW1"); e != nil {
+				return t, e
+			}
+			o.Switches["SW2"] = true
+			if e := simulate("两个输入均为高电平"); e != nil {
+				return t, e
+			}
+			o.Switches["SW1"] = false
+		}
+	}
+	if e := simulate(strings.TrimSpace("测量 " + o.Probe + " 网络并记录结果")); e != nil {
+		return t, e
+	}
+	return t, t.Verify()
+}

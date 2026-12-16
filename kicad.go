@@ -1,0 +1,551 @@
+package weave
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"math"
+	"sort"
+	"strconv"
+	"strings"
+	"unicode"
+)
+
+type expr struct {
+	v        string
+	children []*expr
+	list     bool
+}
+
+func parseS(b []byte) (*expr, error) {
+	root := &expr{}
+	stack := []*expr{root}
+	for i, count := 0, 0; i < len(b); {
+		if len(stack) > 120 || count > 600000 {
+			return nil, errors.New("S-expression limit")
+		}
+		c := b[i]
+		if c <= ' ' {
+			i++
+			continue
+		}
+		if c == ';' || c == '#' {
+			for i < len(b) && b[i] != '\n' {
+				i++
+			}
+			continue
+		}
+		if c == ')' {
+			if len(stack) < 2 {
+				return nil, errors.New("unexpected )")
+			}
+			stack = stack[:len(stack)-1]
+			i++
+			continue
+		}
+		parent := stack[len(stack)-1]
+		el := &expr{}
+		parent.children = append(parent.children, el)
+		count++
+		switch c {
+		case '(':
+			el.list = true
+			stack = append(stack, el)
+			i++
+		case '"':
+			start := i
+			i++
+			for i < len(b) && b[i] != '"' {
+				if b[i] == '\\' {
+					i++
+				}
+				i++
+			}
+			if i >= len(b) {
+				return nil, errors.New("unclosed string")
+			}
+			s, e := strconv.Unquote(string(b[start : i+1]))
+			if e != nil {
+				return nil, e
+			}
+			el.v = s
+			i++
+		default:
+			start := i
+			for i < len(b) && b[i] > ' ' && b[i] != '(' && b[i] != ')' {
+				i++
+			}
+			el.v = string(b[start:i])
+		}
+	}
+	if len(stack) != 1 || len(root.children) != 1 || !root.children[0].list {
+		return nil, errors.New("incomplete S-expression")
+	}
+	return root.children[0], nil
+}
+func (n *expr) arg(i int) string {
+	if n != nil && i >= 0 && len(n.children) > i {
+		return n.children[i].v
+	}
+	return ""
+}
+func (n *expr) get(key string) *expr {
+	if n != nil {
+		for _, x := range n.children {
+			if x.list && x.arg(0) == key {
+				return x
+			}
+		}
+	}
+	return nil
+}
+func (n *expr) all(key string) []*expr {
+	var result []*expr
+	if n != nil {
+		for _, x := range n.children {
+			if x.list && (key == "" || x.arg(0) == key) {
+				result = append(result, x)
+			}
+		}
+	}
+	return result
+}
+func (n *expr) has(key string) bool {
+	if n == nil {
+		return false
+	}
+	for _, x := range n.children {
+		if x.v == key || x.list && x.arg(0) == key && x.arg(1) != "no" {
+			return true
+		}
+	}
+	return false
+}
+func (n *expr) prop(name string) string {
+	for _, x := range n.all("property") {
+		if x.arg(1) == name {
+			return x.arg(2)
+		}
+	}
+	for _, x := range n.all("fp_text") {
+		if strings.EqualFold(x.arg(1), name) {
+			return x.arg(2)
+		}
+	}
+	return ""
+}
+func (n *expr) num(i int) float64 {
+	f, e := number(n.arg(i))
+	if e != nil {
+		return math.NaN()
+	}
+	return f
+}
+func (n *expr) point() Point { return Point{n.num(1), n.num(2)} }
+func (n *expr) rot() int {
+	if n.arg(3) == "" {
+		return 0
+	}
+	return -int(math.Round(n.num(3)))
+}
+func (n *expr) pts() []Point {
+	var out []Point
+	for _, x := range n.all("xy") {
+		out = append(out, x.point())
+	}
+	return out
+}
+func (d *Document) kicad(data []byte) error {
+	n, e := parseS(data)
+	if e != nil {
+		return e
+	}
+	if ver := n.get("version"); ver != nil {
+		v, e := strconv.Atoi(ver.arg(1))
+		if e != nil || v < 20200101 || v > 20261231 {
+			return errors.New("unsupported KiCad schema version")
+		}
+	}
+	switch n.arg(0) {
+	case "kicad_pcb":
+		d.Format = "kicad_pcb"
+		return d.readBoard(n)
+	case "footprint", "module":
+		d.Format = "kicad_mod"
+		c, e := d.footprint(n, nil)
+		if e != nil {
+			return e
+		}
+		d.Project.Parts = []Part{c}
+		placeMissing(&d.Project)
+		return nil
+	case "kicad_sch", "kicad_symbol_lib":
+		return d.readSch(n)
+	default:
+		return errors.New("unknown KiCad document")
+	}
+}
+func (d *Document) footprint(n *expr, nets map[string]string) (Part, error) {
+	id := n.prop("Reference")
+	if id == "" || strings.Contains(id, "**") {
+		id = d.Project.NextID("X")
+	}
+	at := n.get("at")
+	pt := Point{}
+	if at != nil {
+		pt = at.point()
+	}
+	c := imported(id, n.prop("CWKind"), n.prop("Value"), n.arg(1), pt)
+	c.Bottom = n.get("layer").arg(1) == "B.Cu"
+	c.Angle = at.rot()
+	c.Locked = n.has("locked")
+	c.DNP = n.get("attr").has("dnp")
+	for i, pad := range n.all("pad") {
+		pos := pad.get("at").point()
+		if c.Bottom {
+			pos.X = -pos.X
+		}
+		num := pad.arg(1)
+		if num == "" {
+			num = "MH" + strconv.Itoa(i+1)
+		}
+		net := pad.get("net")
+		label := net.arg(2)
+		if label == "" {
+			label = nets[net.arg(1)]
+			if label == "" && net.arg(1) != "0" && net.arg(1) != "" {
+				if _, err := strconv.Atoi(net.arg(1)); err == nil {
+					return c, errors.New("dangling KiCad net id")
+				}
+				label = net.arg(1)
+			}
+		}
+		size := pad.get("size").point()
+		pin := Pin{Num: num, Net: label, Offset: pos, Width: size.X, Height: size.Y, Name: pad.get("pinfunction").arg(1), Shape: pad.arg(3)}
+		if hole := pad.get("drill"); hole != nil {
+			pin.Hole = hole.num(1)
+			if hole.arg(1) == "oval" {
+				pin.Hole = hole.num(2)
+				d.warn("长圆钻孔简化为圆孔")
+			}
+		}
+		if pad.arg(2) == "np_thru_hole" {
+			pin.NC = true
+			d.warn("非金属化安装孔仅作几何参考")
+		}
+		if c.Pin(num) != nil {
+			return c, fmt.Errorf("%s.%s 具有重复焊盘，需要多焊盘映射", id, num)
+		}
+		if pin.Shape != "circle" && pin.Shape != "rect" && pin.Shape != "oval" {
+			d.warn("异形焊盘使用外接尺寸显示")
+		}
+		c.Pins = append(c.Pins, pin)
+	}
+	symbolDefaults(&c)
+	return c, nil
+}
+func (d *Document) readBoard(n *expr) error {
+	p := &d.Project
+	if s := n.get("title_block").get("title").arg(1); s != "" {
+		p.Title = s
+	}
+	layers := []string{}
+	for _, l := range n.get("layers").all("") {
+		if strings.HasSuffix(l.arg(1), ".Cu") {
+			layers = append(layers, l.arg(1))
+		}
+	}
+	if len(layers) == 0 {
+		layers = []string{"F.Cu", "B.Cu"}
+	}
+	if len(layers) < 2 || len(layers) > 32 {
+		return errors.New("unsupported copper stack")
+	}
+	p.Layers = DefaultLayers(len(layers))
+	byName := map[string]int{}
+	for i, k := range layers {
+		p.Layers[i].Name = k
+		byName[k] = i
+	}
+	last := -1
+	for _, l := range n.get("setup").get("stackup").all("layer") {
+		if i, ok := byName[l.arg(1)]; ok {
+			last = i
+			if x := l.get("thickness"); x != nil {
+				p.Layers[i].Copper = x.num(1)
+			}
+		} else if last >= 0 && last < len(layers)-1 && strings.HasPrefix(l.arg(1), "dielectric") {
+			p.Layers[last].Gap = l.get("thickness").num(1)
+		}
+	}
+	nets := map[string]string{"0": ""}
+	for _, t := range n.all("net") {
+		nets[t.arg(1)] = t.arg(2)
+	}
+	layer := func(l string) int {
+		if i, ok := byName[l]; ok {
+			return i
+		}
+		return -1
+	}
+	ref := func(t *expr) string {
+		key := t.get("net").arg(1)
+		if v, ok := nets[key]; ok {
+			return v
+		}
+		return key
+	}
+	var outlines [][]Point
+	var edges []edge
+	for _, n := range n.all("") {
+		switch n.arg(0) {
+		case "footprint", "module":
+			c, e := d.footprint(n, nets)
+			if e != nil {
+				return e
+			}
+			if len(c.Pins) > 0 {
+				p.Parts = append(p.Parts, c)
+			} else {
+				d.warn("无焊盘图形封装未参与电路")
+			}
+		case "segment", "arc":
+			pts := []Point{n.get("start").point(), n.get("end").point()}
+			if n.arg(0) == "arc" {
+				pts = arcPoints(pts[0], n.get("mid").point(), pts[1])
+				d.warn("弧线已离散化")
+			}
+			p.Tracks = append(p.Tracks, Track{"T" + strconv.Itoa(len(p.Tracks)+1), ref(n), layer(n.get("layer").arg(1)), n.get("width").num(1), pts, n.has("locked")})
+		case "via":
+			ls := n.get("layers")
+			a, b := layer(ls.arg(1)), layer(ls.arg(2))
+			if b < a {
+				a, b = b, a
+			}
+			p.Vias = append(p.Vias, Via{"VIA" + strconv.Itoa(len(p.Vias)+1), ref(n), n.get("at").point(), a, b, n.get("size").num(1), n.get("drill").num(1), n.has("locked")})
+		case "zone":
+			l := layer(n.get("layer").arg(1))
+			if l < 0 {
+				return errors.New("unsupported multi-layer copper zone")
+			}
+			for _, poly := range n.all("polygon") {
+				p.Zones = append(p.Zones, Zone{"Z" + strconv.Itoa(len(p.Zones)+1), ref(n), l, poly.get("pts").pts(), n.get("keepout") != nil})
+			}
+			d.warn("仅保留铺铜轮廓和网络，填充需要复核")
+		case "gr_line", "gr_rect", "gr_poly", "gr_arc", "gr_circle":
+			if n.get("layer").arg(1) != "Edge.Cuts" {
+				d.warn("部分非电气图形未导入")
+				continue
+			}
+			a, b := n.get("start").point(), n.get("end").point()
+			switch n.arg(0) {
+			case "gr_line":
+				edges = append(edges, edge{a, b})
+			case "gr_arc":
+				pts := arcPoints(a, n.get("mid").point(), b)
+				for j := 1; j < len(pts); j++ {
+					edges = append(edges, edge{pts[j-1], pts[j]})
+				}
+			case "gr_poly":
+				outlines = append(outlines, n.get("pts").pts())
+			case "gr_rect":
+				outlines = append(outlines, Rect(a.X, a.Y, b.X-a.X, b.Y-a.Y))
+			case "gr_circle":
+				center := n.get("center").point()
+				pts := []Point{}
+				for deg := 0; deg < 360; deg += 5 {
+					pts = append(pts, center.Add(b.Sub(center).Rotate(deg)))
+				}
+				outlines = append(outlines, pts)
+			}
+		case "gr_text", "dimension", "group", "image", "teardrop", "target":
+			d.warn("非电气标注或分组未导入")
+		}
+	}
+	if len(edges) > 0 {
+		if len(edges) > 6000 {
+			return errors.New("complex outline")
+		}
+		polys, e := joinEdges(edges)
+		if e != nil {
+			return e
+		}
+		outlines = append(outlines, polys...)
+	}
+	if len(outlines) > 0 {
+		setOutline(p, outlines)
+	} else {
+		fitOutline(p)
+		d.warn("缺少封闭板框，已按元件范围生成参考板框")
+	}
+	rebuild(p, false)
+	d.warn("PCB 导入后已重排原理图，封装映射、外观和制造规则需复核")
+	return nil
+}
+func arcPoints(a, m, b Point) []Point {
+	u, v := m.Sub(a), b.Sub(a)
+	den := 2 * (u.X*v.Y - u.Y*v.X)
+	if !finite(den) || math.Abs(den) < 1e-10 {
+		return []Point{a, m, b}
+	}
+	x, y := u.X*u.X+u.Y*u.Y, v.X*v.X+v.Y*v.Y
+	c := a.Add(Point{(x*v.Y - y*u.Y) / den, (u.X*y - v.X*x) / den})
+	start, end := math.Atan2(a.Y-c.Y, a.X-c.X), math.Atan2(b.Y-c.Y, b.X-c.X)
+	if den > 0 && end < start {
+		end += 2 * math.Pi
+	}
+	if den < 0 && end > start {
+		end -= 2 * math.Pi
+	}
+	pts := []Point{a}
+	r := a.Distance(c)
+	steps := int(math.Ceil(math.Abs(end-start) * 18))
+	for i := 1; i < steps; i++ {
+		v := start + (end-start)*float64(i)/float64(steps)
+		pts = append(pts, c.Add(Point{r * math.Cos(v), r * math.Sin(v)}))
+	}
+	return append(pts, b)
+}
+func joinEdges(edges []edge) ([][]Point, error) {
+	out := [][]Point{}
+	for len(edges) > 0 {
+		pts := []Point{edges[0].a, edges[0].b}
+		edges = edges[1:]
+		for pts[len(pts)-1].Distance(pts[0]) > .0001 {
+			ok := false
+			last := pts[len(pts)-1]
+			for i, w := range edges {
+				if last.Distance(w.b) < .0001 {
+					w.a, w.b = w.b, w.a
+				}
+				if last.Distance(w.a) < .0001 {
+					pts = append(pts, w.b)
+					edges = append(edges[:i], edges[i+1:]...)
+					ok = true
+					break
+				}
+			}
+			if !ok {
+				return nil, errors.New("board outline is not closed")
+			}
+		}
+		out = append(out, pts[:len(pts)-1])
+	}
+	return out, nil
+}
+func setOutline(p *Project, polys [][]Point) {
+	size := func(k int) float64 { lo, hi := Bounds(polys[k]); return (hi.X - lo.X) * (hi.Y - lo.Y) }
+	sort.SliceStable(polys, func(i, j int) bool { return size(i) > size(j) })
+	p.Outline = polys[0]
+	p.Cutouts = polys[1:]
+}
+func fitOutline(p *Project) {
+	pts := []Point{}
+	for _, part := range p.Parts {
+		for _, pin := range part.Pins {
+			pts = append(pts, part.Pad(pin))
+		}
+	}
+	for _, t := range p.Tracks {
+		pts = append(pts, t.Points...)
+	}
+	lo, hi := Bounds(pts)
+	p.Outline = Rect(lo.X-5, lo.Y-5, hi.X-lo.X+10, hi.Y-lo.Y+10)
+}
+func singleName(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '-' {
+			return r
+		}
+		return '_'
+	}, s)
+}
+func (d *Document) readSch(root *expr) error {
+	d.Format = "kicad_sch"
+	p := &d.Project
+	var g graph
+	lib := map[string]*expr{}
+	for _, l := range root.get("lib_symbols").all("symbol") {
+		lib[l.arg(1)] = l
+	}
+	if root.arg(0) == "kicad_symbol_lib" {
+		d.Format = "kicad_sym"
+	}
+	if root.get("sheet") != nil {
+		return errors.New("hierarchical sheets must be resolved before import")
+	}
+	for _, n := range root.all("") {
+		switch n.arg(0) {
+		case "symbol":
+			id := n.prop("Reference")
+			name := n.get("lib_id").arg(1)
+			l := lib[name]
+			at := n.get("at")
+			pt := at.point()
+			if d.Format == "kicad_sym" {
+				l = n
+				id = p.NextID("U")
+				pt = Point{float64(len(p.Parts)%6)*30 + 20, float64(len(p.Parts)/6)*25 + 20}
+			}
+			if l == nil {
+				return fmt.Errorf("missing embedded symbol %s", name)
+			}
+			if strings.HasPrefix(id, "#PWR") {
+				g.labels = append(g.labels, labelAt{pt, n.prop("Value")})
+				continue
+			}
+			c := imported(id, n.prop("CWKind"), n.prop("Value"), n.prop("Footprint"), pt)
+			c.SchAngle = at.rot()
+			c.DNP = n.has("dnp")
+			pins := l.all("pin")
+			for _, unit := range l.all("symbol") {
+				parts := strings.Split(unit.arg(1), "_")
+				if len(parts) >= 2 && n.get("unit") != nil {
+					u := parts[len(parts)-2]
+					if u != "0" && u != n.get("unit").arg(1) {
+						continue
+					}
+				}
+				pins = append(pins, unit.all("pin")...)
+			}
+			ns := make([]string, len(pins))
+			for i, v := range pins {
+				ns[i] = v.get("name").arg(1)
+			}
+			c.Pins = DefaultPins(ns)
+			for i, pin := range pins {
+				s := pin.get("at").point()
+				s.Y = -s.Y
+				switch n.get("mirror").arg(1) {
+				case "x":
+					s.Y = -s.Y
+				case "y":
+					s.X = -s.X
+				}
+				c.Pins[i].Num = pin.get("number").arg(1)
+				c.Pins[i].Symbol = s
+			}
+			p.Parts = append(p.Parts, c)
+		case "wire":
+			pts := n.get("pts").pts()
+			if len(pts) < 2 {
+				return errors.New("wire without endpoints")
+			}
+			for i := 1; i < len(pts); i++ {
+				g.wires = append(g.wires, edge{pts[i-1], pts[i]})
+			}
+		case "label", "global_label", "hierarchical_label":
+			g.labels = append(g.labels, labelAt{n.get("at").point(), n.arg(1)})
+		case "junction":
+			g.junctions = append(g.junctions, n.get("at").point())
+		case "no_connect":
+			g.nc = append(g.nc, n.get("at").point())
+		case "bus", "bus_entry":
+			return errors.New("bus mapping required")
+		}
+	}
+	placeMissing(p)
+	d.warn("原理图导入仅恢复连接，PCB 初始布局和封装为建议值")
+	return g.link(p)
+}
+func write(out *bytes.Buffer, format string, args ...any) { fmt.Fprintf(out, format, args...) }
