@@ -224,9 +224,10 @@ export function frame(tape,n) {
   let measurement=null,report=null
   for(let i=n;i>=0&&tape.steps[i]?.revision===step.revision;i--){
     const prev=tape.steps[i]
-    if(!measurement&&prev.command.op==='simulate')measurement=prev
-    report??=prev.report
-    if(measurement&&report)break
+    if(!measurement&&(prev.command.op==='simulate'||prev.solution))measurement=prev
+    report??=prev.report??null
+    const restore=prev.status==='ok'&&(prev.command.op==='restore'||(['undo','redo'].includes(prev.command.op)&&['restore','clear'].includes(prev.command.label)))
+    if(restore||measurement&&report)break
   }
   return {step,project,report,measurement}
 }

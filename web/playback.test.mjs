@@ -35,6 +35,20 @@ test('compact timeline exposes only the features and terminal nets that exist at
  assert.equal(JSON.stringify(tape),raw)
 })
 
+test('returning to a saved measurement replaces newer stimulus even on identical copper',()=>{
+ const steps=[{op:'start'},{op:'simulate'},{op:'restore'},{op:'reply'},{op:'restore'},{op:'undo',label:'restore'}].map((command,number)=>({command,number,status:'ok',hash:'project',revision:0}))
+ steps[1].solution={current:{D1:0}}
+ steps[2].solution={current:{D1:.009}}
+ steps[2].report={errors:0}
+ steps[5].solution=steps[2].solution
+ const tape={steps,states:{project:{parts:[]}}}
+ assert.equal(frame(tape,1).measurement.solution.current.D1,0)
+ assert.equal(frame(tape,3).measurement.number,2)
+ assert.equal(frame(tape,4).measurement,null)
+ assert.equal(frame(tape,4).report,null)
+ assert.equal(frame(tape,5).measurement.number,5)
+})
+
 test('task history only exposes work known at the selected step',async()=>{
  const {taskProgress}=await import('./playback.mjs')
  const commands=['start','ask','reply','move','check','undo','check','finish','ask','reply','place','pause','takeover']

@@ -134,10 +134,15 @@ func (t Tape) Verify() error {
 	}
 	return nil
 }
+func (s Step) IsRestore() bool {
+	c := s.Command
+	return s.Status == "ok" && (c.Op == "restore" || (c.Op == "undo" || c.Op == "redo") && (c.Label == "restore" || c.Label == "clear"))
+}
+
 func (t Tape) history() ([]int, []int) {
 	var undo, redo []int
 	for i, s := range t.Steps {
-		if i == 0 || s.Revision == t.Steps[i-1].Revision {
+		if i == 0 || s.Revision == t.Steps[i-1].Revision && !s.IsRestore() {
 			continue
 		}
 		switch s.Command.Op {
@@ -246,15 +251,20 @@ func (t *Tape) Record(actor, text string, c Command, in *Stimulus) error {
 			pos--
 		}
 		next, err = t.At(pos)
-		if err == nil && t.Steps[step.Related].Command.Op == "clear" {
-			step.Command.Label = "clear"
-			if c.Op == "undo" {
-				for i := pos; i >= 0 && t.Steps[i].Revision == t.Steps[pos].Revision; i-- {
-					saved := t.Steps[i]
-					if saved.Stimulus != nil && saved.Solution != nil && saved.Status == "ok" {
-						step.Stimulus = saved.Stimulus
-						break
-					}
+		action := t.Steps[step.Related].Command.Op
+		if err == nil && (action == "restore" || action == "clear") {
+			step.Command.Label = action
+			for i := pos; i >= 0 && t.Steps[i].Revision == t.Steps[pos].Revision; i-- {
+				previous := t.Steps[i]
+				if step.Stimulus == nil && previous.Stimulus != nil && previous.Status == "ok" {
+					step.Stimulus = previous.Stimulus
+					step.Solution = previous.Solution
+				}
+				if step.Report == nil {
+					step.Report = previous.Report
+				}
+				if previous.IsRestore() || previous.Command.Op == "clear" {
+					break
 				}
 			}
 		}
