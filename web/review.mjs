@@ -285,7 +285,7 @@ export function review(host,cases,options={}){
     clear:()=>{reader?.cancel();view.clear()},select:showSelection,
     animate:async(n,signal)=>{
       const pair=reader?(await reader.load(n)).tape:tape
-      if(!signal.aborted)return view.animate(pair,n,signal)
+      if(!signal.aborted)return view.animate(pair,n,signal,{replay:true})
     },
     error:err=>{if(err.name!=='AbortError'){$('.cw-body').textContent=err.message;$('.cw-flag').textContent='步骤加载失败，请重新选择'}}
   })

@@ -14,7 +14,7 @@ go run ./cmd/weave -example led -export kicad_pcb -out led.kicad_pcb
 go run ./cmd/weave -in led.kicad_pcb -export easyeda_pcb -out led.json
 ```
 
-Open `gallery.html` in a browser. It is self-contained and starts on the final result. Pick any row to jump directly to its completed state. Next plays a single action. Rapid clicks prepare independent animations without waiting for the previous one. The copper selector isolates a single layer. Toggle layer names to combine layers, or restore all copper. The 2D and 3D views hide geometry on deselected faces, retain pads that pass through visible layers, and limit the displayed via barrel to the selected span. Replay and navigation never run a model or modify a project.
+Open `gallery.html` in a browser. It is self-contained and starts on the final result. Pick any row to jump directly to its completed state. Next plays a single action at half the speed of live editing. Cursor motion takes 1.30 seconds and the overlay finishes after 1.72 seconds. Rapid clicks prepare independent animations without waiting for the previous one. The copper selector isolates a single layer. Toggle layer names to combine layers, or restore all copper. The 2D and 3D views hide geometry on deselected faces, retain pads that pass through visible layers, and limit the displayed via barrel to the selected span. Replay and navigation never run a model or modify a project.
 
 ## Embed the core
 
@@ -31,7 +31,7 @@ return history.Record("student", "Close SW1", weave.Command{Op: "simulate"}, &in
 
 Use `ValidateStimulus` to preflight a model, its input channels and sample budget without computing measurements. It does not guarantee convergence. Use `Apply` for transactional edits, `Check` for board checks, `Compare` for endpoint partitions, `MatchBOM` for material reconciliation and `Simulate` for measurements. Coordinates are millimetres and component parameters use SI units. Component IDs and pin numbers form references such as `R1.2`. Pin nets describe the intended circuit. Copper connectivity is checked independently.
 
-`web.Files` contains browser ES modules. Serve it under a same-origin URL. Import `CircuitView` from `view.mjs` for an interactive canvas and `review` from `review.mjs` with `review.css` for a full player. Call `destroy()` when unmounting. `web.Gallery` produces a standalone HTML export. The library does not collect student identities, call model providers or require a cloud account.
+`web.Files` contains browser ES modules. Serve it under a same-origin URL. Import `CircuitView` from `view.mjs` for an interactive canvas. Call `view.animate(tape, step, signal, {replay: true})` to use the same replay timing in a custom editor. Import `review` from `review.mjs` with `review.css` for a full player. Call `destroy()` when unmounting. `web.Gallery` produces a standalone HTML export. The library does not collect student identities, call model providers or require a cloud account.
 
 ## Building and replaying a lesson
 

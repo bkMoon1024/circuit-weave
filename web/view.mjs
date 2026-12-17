@@ -422,7 +422,7 @@ export class CircuitView{
     else drawFootprint(c,obj,this.scale,true)
     c.restore()
   }
-  animate(tape,n,signal){
+  animate(tape,n,signal,{replay=false}={}){
     const step=tape.steps[n],effects=effectsFor(tape,n,this.sch,this.state.hidden)
     const moving=['move','place','rotate','remove','layout','flip'].includes(step.command.op)
     if(moving){
@@ -439,7 +439,7 @@ export class CircuitView{
         this.jobs.delete(key);signal?.removeEventListener('abort',finish);done()
         if(!this.jobs.size)this.paintOverlay()
       }
-      this.jobs.set(key,{start:performance.now(),effects,step,finish})
+      this.jobs.set(key,{start:performance.now(),rate:replay?0.5:1,effects,step,finish})
       signal?.addEventListener('abort',finish,{once:true});this.startPaint()
     })
   }
@@ -488,7 +488,7 @@ export class CircuitView{
       if(obj)this.ghost(obj,offset(target.at,last.x-start.x,last.y-start.y),.78,0)
     }
     for(const [key,job] of this.jobs){
-      const elapsed=performance.now()-job.start
+      const elapsed=(performance.now()-job.start)*job.rate
       if(elapsed>860){job.finish();continue}
       const k=1-(1-Math.min(1,elapsed/650))**3
       const col=job.step.status==='ok'?mint:'#ff836e'
