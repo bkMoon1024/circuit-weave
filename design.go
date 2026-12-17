@@ -141,7 +141,7 @@ func placementOK(p Project, c Part, placed []Part) bool {
 			i = 0
 			j = len(p.Layers) - 1
 		}
-		if !p.freeEdge(copper{a: q, b: q, r: max(pin.Width, pin.Height) / 2, first: i, last: j}) {
+		if !p.freeEdge(padCopper(c, pin, q, i, j)) {
 			return false
 		}
 	}

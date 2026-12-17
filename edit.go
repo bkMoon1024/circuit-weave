@@ -119,10 +119,22 @@ func (p *Project) rename(old, new string) error {
 	}
 	return nil
 }
+func (p Project) Blank() Project {
+	blank := New(p.Title)
+	blank.Notes = slices.Clone(p.Notes)
+	return blank
+}
 func (p *Project) edit(c Command) error {
+	if c.Op == "clear" {
+		*p = p.Blank()
+		return nil
+	}
 	obj := p.Part(c.ID)
+	if c.Op == "track" && (c.From != "" || c.To != "") {
+		return p.contactTrack(c)
+	}
 	if !slices.Contains([]string{"set", "bind", "lock", "rename-part", "schematic", "wire", "refill"}, c.Op) && !(c.View == "sch" && (c.Op == "move" || c.Op == "rotate")) {
-		p.Fills = nil
+		p.clearFills()
 	}
 	switch c.Op {
 	case "place":
@@ -247,7 +259,7 @@ func (p *Project) edit(c Command) error {
 				return nil
 			}
 		}
-		p.Wires = append(p.Wires, Wire{From: c.From, To: c.To, Points: slices.Clone(c.Points)})
+		p.Wires = append(p.Wires, Wire{From: c.From, To: c.To, Points: slices.Clone(c.Points), Named: c.Named})
 	case "disconnect", "label", "nc":
 		pin := p.Pin(c.From)
 		if pin == nil || p.protected(c.From) {
@@ -319,7 +331,7 @@ func (p *Project) edit(c Command) error {
 			if !validPolygon(c.Points) {
 				return errors.New("无效铜区轮廓")
 			}
-			p.Zones = append(p.Zones, Zone{c.ID, c.Net, c.Layer, slices.Clone(c.Points), c.Op == "keepout"})
+			p.Zones = append(p.Zones, Zone{ID: c.ID, Net: c.Net, Layer: c.Layer, Points: slices.Clone(c.Points), Keepout: c.Op == "keepout"})
 		}
 	case "via":
 		if p.layerLocked(c.Start, c.End) || c.Start == c.End || len(p.Nets()[c.Net]) == 0 {

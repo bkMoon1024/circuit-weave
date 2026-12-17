@@ -28,8 +28,16 @@ func (r *Report) add(code, id, msg, sev string, pt Point) {
 	if sev == "error" {
 		r.Errors++
 	}
+	issue := Issue{code, id, msg, sev, pt}
 	if len(r.Issues) < 256 {
-		r.Issues = append(r.Issues, Issue{code, id, msg, sev, pt})
+		r.Issues = append(r.Issues, issue)
+	} else if sev == "error" && r.Errors <= 256 {
+		for i := len(r.Issues) - 1; i >= 0; i-- {
+			if r.Issues[i].Severity != "error" {
+				r.Issues[i] = issue
+				break
+			}
+		}
 	}
 }
 func canonical(p Project) map[string]string {
@@ -124,13 +132,47 @@ type copper struct {
 	r           float64
 	first, last int
 	terminal    bool
+	rect        []Point
+	cast        bool
+	extra       bool
 }
 
-func (c copper) minX() float64 { return min(c.a.X, c.b.X) - c.r }
-func (c copper) maxX() float64 { return max(c.a.X, c.b.X) + c.r }
+func (c copper) minX() float64 {
+	if v := c.rect; v != nil {
+		lo, _ := Bounds(v)
+		return lo.X - c.r
+	}
+	return min(c.a.X, c.b.X) - c.r
+}
+func (c copper) maxX() float64 {
+	if v := c.rect; v != nil {
+		_, hi := Bounds(v)
+		return hi.X + c.r
+	}
+	return max(c.a.X, c.b.X) + c.r
+}
 func (c copper) space(d copper) float64 {
 	if c.first > d.last || c.last < d.first {
 		return math.Inf(1)
+	}
+	if c.rect != nil && d.rect != nil {
+		if inside(c.rect[0], d.rect[:]) || inside(d.rect[0], c.rect[:]) {
+			return -c.r - d.r
+		}
+		separation := math.Inf(1)
+		for i, a := range c.rect {
+			separation = min(separation, edgeDistance(a, c.rect[(i+1)%len(c.rect)], d.rect[:]))
+		}
+		return separation - c.r - d.r
+	}
+	if d.rect != nil {
+		c, d = d, c
+	}
+	if c.rect != nil {
+		if inside(d.a, c.rect[:]) || inside(d.b, c.rect[:]) {
+			return -c.r - d.r
+		}
+		return edgeDistance(d.a, d.b, c.rect[:]) - c.r - d.r
 	}
 	return distance(c.a, c.b, d.a, d.b) - c.r - d.r
 }
@@ -145,28 +187,116 @@ func (p Project) copper() []copper {
 				start = 0
 				end = n - 1
 			}
-			out = append(out, copper{part.ID + "." + pin.Num, pin.Net, a, a, max(pin.Width, pin.Height) / 2, start, end, true})
+			out = append(out, padCopper(part, pin, a, start, end))
+			for _, v := range pin.Extensions {
+				extra := pin
+				extra.Width, extra.Height = v.Width, v.Height
+				extra.RadiusRatio = 0
+				if v.Radius > 0 {
+					extra.Shape = "circle"
+					extra.Width = 2 * v.Radius
+					extra.Height = extra.Width
+				}
+				pos := a.Add(v.Center.Rotate(part.Angle + pin.Angle))
+				feature := padCopper(part, extra, pos, start, end)
+				feature.terminal = false
+				feature.extra = true
+				out = append(out, feature)
+			}
 		}
 	}
 	for _, f := range p.Fills {
 		out = append(out, f.lines()...)
 	}
 	for _, v := range p.Vias {
-		out = append(out, copper{v.ID, v.Net, v.At, v.At, v.Width / 2, v.Start, v.End, false})
+		out = append(out, copper{id: v.ID, net: v.Net, a: v.At, b: v.At, r: v.Width / 2, first: v.Start, last: v.End})
 	}
 	for _, t := range p.Tracks {
 		for i := 1; i < len(t.Points); i++ {
-			out = append(out, copper{t.ID, t.Net, t.Points[i-1], t.Points[i], t.Width / 2, t.Layer, t.Layer, false})
+			out = append(out, copper{id: t.ID, net: t.Net, a: t.Points[i-1], b: t.Points[i], r: t.Width / 2, first: t.Layer, last: t.Layer})
 		}
 	}
 	return out
 }
+func padCopper(part Part, pin Pin, center Point, first, last int) copper {
+	c := copper{id: part.ID + "." + pin.Num, net: pin.Net, a: center, b: center, r: max(pin.Width, pin.Height) / 2, first: first, last: last, terminal: true, cast: pin.Castellated}
+	angle := part.Angle + pin.Angle
+	center = center.Add(pin.CopperOffset.Rotate(angle))
+	c.a, c.b = center, center
+	if pin.Chamfer != 0 {
+		dx, dy := pin.Width/2, pin.Height/2
+		corner := pin.ChamferRatio * min(pin.Width, pin.Height)
+		radius := pin.RadiusRatio * min(pin.Width, pin.Height)
+		c.r = 0
+		for i, v := range []Point{{-dx, -dy}, {dx, -dy}, {dx, dy}, {-dx, dy}} {
+			add := func(q Point) { c.rect = append(c.rect, center.Add(q.Rotate(angle))) }
+			if pin.Chamfer&(1<<i) != 0 {
+				add(v.Add(Point{0, corner}.Rotate(i * 90)))
+				add(v.Add(Point{corner, 0}.Rotate(i * 90)))
+			} else if radius > 0 {
+				for a := 0; a <= 90; a += 15 {
+					add(v.Add(Point{radius, radius}.Rotate(i * 90)).Add(Point{-radius, 0}.Rotate(i*90 + a)))
+				}
+			} else {
+				add(v)
+			}
+		}
+		return c
+	}
+	switch pin.Shape {
+	case "rect", "roundrect":
+		c.r = pin.RadiusRatio * min(pin.Width, pin.Height)
+		x, y := pin.Width/2-c.r, pin.Height/2-c.r
+		if x > 0 && y > 0 {
+			corners := [4]Point{{-x, -y}, {x, -y}, {x, y}, {-x, y}}
+			for i, v := range corners {
+				corners[i] = center.Add(v.Rotate(angle))
+			}
+			c.rect = corners[:]
+		} else {
+			delta := Point{x, y}.Rotate(angle)
+			c.a, c.b = center.Add(delta), center.Sub(delta)
+		}
+	case "oval":
+		c.r = min(pin.Width, pin.Height) / 2
+		delta := Point{pin.Width/2 - c.r, pin.Height/2 - c.r}.Rotate(angle)
+		c.a, c.b = center.Add(delta), center.Sub(delta)
+	}
+	return c
+}
 func (p Project) freeEdge(c copper) bool {
-	if !p.contains(c.a) || !p.contains(c.b) || edgeDistance(c.a, c.b, p.Outline) < p.Rules.Edge+c.r-1e-7 {
+	if c.cast && !inside(c.a, p.Outline) && edgeDistance(c.a, c.a, p.Outline) > 1e-6 {
 		return false
 	}
+	if c.rect != nil {
+		for i, v := range c.rect {
+			edge := c
+			edge.rect = nil
+			edge.a, edge.b = v, c.rect[(i+1)%len(c.rect)]
+			if !c.cast && !p.freeEdge(edge) || c.cast && !p.freeInternalEdge(edge) {
+				return false
+			}
+		}
+		for _, cut := range p.Cutouts {
+			if inside(cut[0], c.rect[:]) {
+				return false
+			}
+		}
+		for _, z := range p.Zones {
+			if z.Keepout && c.first <= z.Layer && z.Layer <= c.last && inside(z.Points[0], c.rect[:]) {
+				return false
+			}
+		}
+		return true
+	}
+	if !c.cast && (!p.contains(c.a) || !p.contains(c.b) || edgeDistance(c.a, c.b, p.Outline) < p.Rules.Edge+c.r-1e-7) {
+		return false
+	}
+	return p.freeInternalEdge(c)
+}
+func (p Project) freeInternalEdge(c copper) bool {
 	for _, cut := range p.Cutouts {
-		if edgeDistance(c.a, c.b, cut) < p.Rules.Edge+c.r-1e-7 {
+		if inside(c.a, cut) || inside(c.b, cut) || edgeDistance(c.a, c.b, cut) < p.Rules.Edge+c.r-1e-7 {
 			return false
 		}
 	}
@@ -229,7 +359,7 @@ func Check(p Project) Report {
 		}
 	}
 	for _, zone := range p.Zones {
-		if !zone.Keepout && !p.filled(zone.ID) {
+		if !zone.Keepout && len(zone.Poured) == 0 && !p.filled(zone.ID) {
 			r.add("zone", zone.ID, "区域边界已保留，整面铜连接需在源工具复核", "warning", zone.Points[0])
 		}
 	}
@@ -244,9 +374,15 @@ func Check(p Project) Report {
 	for i := range u {
 		u[i] = i
 	}
+	type conflict struct {
+		a, b copper
+		gap  float64
+	}
+	conflicts := []conflict{}
+	byPair := map[[2]string]int{}
 	pairs := 0
 	for i, c := range objects {
-		if !p.filled(c.id) {
+		if !c.terminal && !c.extra && !p.filled(c.id) {
 			r.Length += c.a.Distance(c.b)
 		}
 		if !p.freeEdge(c) {
@@ -266,7 +402,7 @@ func Check(p Project) Report {
 				return r
 			}
 			gap := c.space(d)
-			if d.net == c.net && c.net != "" {
+			if d.net == c.net && (c.net != "" || c.id == d.id) {
 				if gap <= 1e-7 {
 					u.join(i, j)
 				}
@@ -275,13 +411,29 @@ func Check(p Project) Report {
 			if gap >= p.Rules.Clearance-1e-7 {
 				continue
 			}
-			if gap <= 0 {
-				r.add("short", c.id, "与 "+d.id+" 铜箔短接", "error", c.a)
-			} else {
-				r.add("clearance", c.id, fmt.Sprintf("与 %s 间距 %.3f mm", d.id, gap), "error", c.a)
+			key := [2]string{min(c.id, d.id), max(c.id, d.id)}
+			if k, ok := byPair[key]; ok {
+				if gap < conflicts[k].gap {
+					conflicts[k] = conflict{c, d, gap}
+				}
+				continue
 			}
+			if len(conflicts) >= 10000 {
+				r.add("limit", "", "冲突对象过多，结果不完整", "error", Point{})
+				return r
+			}
+			byPair[key] = len(conflicts)
+			conflicts = append(conflicts, conflict{c, d, gap})
 		}
 	}
+	for _, v := range conflicts {
+		if v.gap <= 1e-8 {
+			r.add("short", v.a.id, "与 "+v.b.id+" 铜箔短接", "error", v.a.a)
+		} else {
+			r.add("clearance", v.a.id, fmt.Sprintf("与 %s 间距 %.3f mm", v.b.id, v.gap), "error", v.a.a)
+		}
+	}
+	p.connectPours(objects, u, &r)
 	r.Length = round(r.Length)
 	roots := map[string]map[int]bool{}
 	for i, c := range objects {

@@ -70,22 +70,37 @@ type Rules struct {
 	Edge      float64 `json:"edge"`
 	Drill     float64 `json:"drill"`
 }
+type PadPrimitive struct {
+	Center Point   `json:"center"`
+	Radius float64 `json:"radius,omitempty"`
+	Width  float64 `json:"width,omitempty"`
+	Height float64 `json:"height,omitempty"`
+}
+
 type Pin struct {
-	Angle      int     `json:"angle,omitempty"`
-	Slot       float64 `json:"slot,omitempty"`
-	Mechanical bool    `json:"mechanical,omitempty"`
-	Num        string  `json:"num"`
-	Name       string  `json:"name,omitempty"`
-	Net        string  `json:"net,omitempty"`
-	NC         bool    `json:"nc,omitempty"`
-	Offset     Point   `json:"offset"`
-	Symbol     Point   `json:"symbol"`
-	Width      float64 `json:"width"`
-	Height     float64 `json:"height"`
-	Hole       float64 `json:"hole,omitempty"`
-	Shape      string  `json:"shape,omitempty"`
+	CopperOffset Point          `json:"copperOffset,omitzero"`
+	ChamferRatio float64        `json:"chamferRatio,omitempty"`
+	Chamfer      uint8          `json:"chamfer,omitempty"`
+	Extensions   []PadPrimitive `json:"extensions,omitempty"`
+	Castellated  bool           `json:"castellated,omitempty"`
+	RadiusRatio  float64        `json:"radiusRatio,omitempty"`
+	Angle        int            `json:"angle,omitempty"`
+	Slot         float64        `json:"slot,omitempty"`
+	Mechanical   bool           `json:"mechanical,omitempty"`
+	Num          string         `json:"num"`
+	Name         string         `json:"name,omitempty"`
+	Net          string         `json:"net,omitempty"`
+	NC           bool           `json:"nc,omitempty"`
+	Offset       Point          `json:"offset"`
+	Symbol       Point          `json:"symbol"`
+	Width        float64        `json:"width"`
+	Height       float64        `json:"height"`
+	Hole         float64        `json:"hole,omitempty"`
+	Shape        string         `json:"shape,omitempty"`
 }
 type Part struct {
+	Light     string         `json:"light,omitempty"`
+	Name      string         `json:"name,omitempty"`
 	Glyph     []Mark         `json:"glyph,omitempty"`
 	Ports     []string       `json:"ports,omitempty"`
 	Lands     []Pin          `json:"lands,omitempty"`
@@ -156,11 +171,12 @@ type Wire struct {
 	Points []Point `json:"points,omitempty"`
 }
 type Zone struct {
-	ID      string  `json:"id"`
-	Net     string  `json:"net"`
-	Layer   int     `json:"layer"`
-	Points  []Point `json:"points"`
-	Keepout bool    `json:"keepout,omitempty"`
+	Poured  [][]int64 `json:"poured,omitempty"`
+	ID      string    `json:"id"`
+	Net     string    `json:"net"`
+	Layer   int       `json:"layer"`
+	Points  []Point   `json:"points"`
+	Keepout bool      `json:"keepout,omitempty"`
 }
 type Project struct {
 	Fills   []Fill    `json:"fills,omitempty"`
@@ -223,9 +239,15 @@ func (part Part) Clone() Part {
 	q := part
 	q.Ports = slices.Clone(part.Ports)
 	q.Pins = slices.Clone(part.Pins)
+	for i := range q.Pins {
+		q.Pins[i].Extensions = slices.Clone(part.Pins[i].Extensions)
+	}
 	q.Silk = cloneMarks(part.Silk)
 	q.Glyph = cloneMarks(part.Glyph)
 	q.Lands = slices.Clone(part.Lands)
+	for i := range q.Lands {
+		q.Lands[i].Extensions = slices.Clone(part.Lands[i].Extensions)
+	}
 	q.Units = slices.Clone(part.Units)
 	for j := range q.Units {
 		q.Units[j].Pins = slices.Clone(part.Units[j].Pins)
@@ -259,6 +281,10 @@ func (p Project) Clone() Project {
 	}
 	for i := range q.Zones {
 		q.Zones[i].Points = slices.Clone(p.Zones[i].Points)
+		q.Zones[i].Poured = slices.Clone(p.Zones[i].Poured)
+		for j := range q.Zones[i].Poured {
+			q.Zones[i].Poured[j] = slices.Clone(p.Zones[i].Poured[j])
+		}
 	}
 	for i := range q.Wires {
 		q.Wires[i].Points = slices.Clone(p.Wires[i].Points)
@@ -311,7 +337,21 @@ func validatePoints(pts []Point, minN int) bool {
 	return true
 }
 func validPad(pin Pin) bool {
-	return pin.Offset.valid() && pin.Symbol.valid() && positive(pin.Width) && positive(pin.Height) && pin.Hole >= 0 && pin.Hole <= max(pin.Width, pin.Height)+1e-6 && pin.Slot >= 0 && pin.Slot <= max(pin.Width, pin.Height)+1e-6 && pin.Angle >= -360 && pin.Angle <= 360 && textOK(pin.Shape, 32)
+	if !pin.CopperOffset.valid() || pin.CopperOffset != (Point{}) && (pin.Hole <= 0 || math.Abs(pin.CopperOffset.X) > pin.Width/2 || math.Abs(pin.CopperOffset.Y) > pin.Height/2) {
+		return false
+	}
+	if pin.Chamfer > 15 || !(pin.ChamferRatio >= 0 && pin.ChamferRatio <= .5) || pin.Chamfer != 0 && (pin.ChamferRatio == 0 || pin.Shape != "roundrect") {
+		return false
+	}
+	if len(pin.Extensions) > 32 || len(pin.Extensions) > 0 && pin.Shape != "rect" {
+		return false
+	}
+	for _, v := range pin.Extensions {
+		if !v.Center.valid() || !(positive(v.Radius) && v.Width == 0 && v.Height == 0 || v.Radius == 0 && positive(v.Width) && positive(v.Height)) {
+			return false
+		}
+	}
+	return (!pin.Castellated || pin.Hole > 0 && !pin.Mechanical) && pin.RadiusRatio >= 0 && pin.RadiusRatio <= .5 && (pin.RadiusRatio == 0 || pin.Shape == "roundrect") && pin.Offset.valid() && pin.Symbol.valid() && positive(pin.Width) && positive(pin.Height) && pin.Hole >= 0 && pin.Hole <= max(pin.Width, pin.Height)+1e-6 && pin.Slot >= 0 && pin.Slot <= max(pin.Width, pin.Height)+1e-6 && pin.Angle >= -360 && pin.Angle <= 360 && textOK(pin.Shape, 32)
 }
 func (p Project) Validate() error {
 	if p.Version != Version || !textOK(p.Title, 300) || strings.TrimSpace(p.Title) == "" {
@@ -365,6 +405,12 @@ func (p Project) Validate() error {
 	count := 0
 	endpoints := map[string]string{}
 	for _, part := range p.Parts {
+		if part.Light != "" && (part.Kind != "led" || !slices.Contains([]string{"red", "amber", "green", "blue", "white"}, part.Light)) {
+			return fmt.Errorf("invalid indicator color for %s", part.ID)
+		}
+		if !textOK(part.Name, 160) {
+			return fmt.Errorf("invalid component name for %s", part.ID)
+		}
 		if len(part.Lands) > 4096 || len(part.Units) > 256 {
 			return errors.New("excessive footprint complexity")
 		}
@@ -411,7 +457,17 @@ func (p Project) Validate() error {
 			return fmt.Errorf("invalid via %s", v.ID)
 		}
 	}
+	contours := 0
 	for _, z := range p.Zones {
+		if len(z.Poured) > 0 && (z.Keepout || z.Net == "" || len(z.Poured) > 4096 || p.filled(z.ID)) {
+			return errors.New("invalid source fill")
+		}
+		for _, contour := range z.Poured {
+			contours += len(contour) / 2
+			if contours > 200000 || !validContour(contour) {
+				return errors.New("invalid poured contour")
+			}
+		}
 		if !register(z.ID) || !textOK(z.Net, 256) || z.Layer < 0 || z.Layer >= n || !validatePoints(z.Points, 3) {
 			return fmt.Errorf("invalid zone %s", z.ID)
 		}

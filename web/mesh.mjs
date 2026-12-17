@@ -1,4 +1,4 @@
-import {endpoint,rotate,emission,landings} from './playback.mjs'
+import {endpoint,rotate,emission,lampColor,landings} from './playback.mjs'
 
 const pi=Math.PI, TAU=pi*2
 const brass='#efb95d', solder='#becbd0', plastic='#232c38'
@@ -153,12 +153,12 @@ function component(mesh,c,z,side,sw,lit,quality,selected){
     for(const y of [-1.7,1.7])cube(0,y,2.28,8.1,.12,.03,'#737b87')
   }else if(c.kind==='led'){
     plug(2.2)
-    const red=lit?'#ed3520':'#8e3036'
-    disk(0,0,1.2,2.85,.8,selected?'#ffe6a9':red)
-    disk(0,0,2,2.5,3.65,red)
+    const lens=lampColor(c,lit>.009)
+    disk(0,0,1.2,2.85,.8,selected?'#ffe6a9':lens)
+    disk(0,0,2,2.5,3.65,lens)
     for(let j=0;j<5;j++){
       const a=j*pi/10,b=(j+1)*pi/10
-      disk(0,0,5.65+2.5*Math.sin(a),2.5*Math.cos(a),2.5*(Math.sin(b)-Math.sin(a)),lit?'#ff7545':red,Math.max(.015,2.5*Math.cos(b)))
+      disk(0,0,5.65+2.5*Math.sin(a),2.5*Math.cos(a),2.5*(Math.sin(b)-Math.sin(a)),lens,Math.max(.015,2.5*Math.cos(b)))
     }
   }else if(c.kind==='switch'){
     plug(1.3);cube(0,0,1.4,7.7,5.8,2.5,color);cube(0,0,2.75,7.9,5.9,.35,solder)
@@ -265,7 +265,7 @@ function generateMesh(p,opt,dense){
       if(!pin.hole&&(part.bottom?n-1:0)!==i)continue
       const q=endpoint(part,pin)
       const color=pin.net===opt.net?'#ffdf65':brass
-      if(pin.shape==='rect')box(at(q,z),pin.width,pin.height,.14,part.angle+(pin.angle||0),color)
+      if(pin.shape==='rect'||pin.shape==='roundrect')box(at(q,z),pin.width,pin.height,.14,part.angle+(pin.angle||0),color)
       else tube(at(q,z-.06),at(q,z+.06),pin.width/2,color,quality,pin.width/2,pin.hole/2)
     }
   }

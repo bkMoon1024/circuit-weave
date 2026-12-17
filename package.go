@@ -110,6 +110,9 @@ func bind(c *Part, cmd Command) error {
 	}
 	c.Ports = slices.Clone(cmd.Ports)
 	c.Kind = f.Kind
+	if c.Kind != "led" {
+		c.Light = ""
+	}
 	c.Model = f.Behavior
 	c.Value = cmd.Value
 	c.Label = ValueLabel(c.Kind, c.Value)

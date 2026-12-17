@@ -1,4 +1,4 @@
-import {effectsFor,endpoint,emission,landings} from './playback.mjs'
+import {effectsFor,endpoint,emission,lampColor,landings,projectAt} from './playback.mjs'
 import {drawPCB,drawFootprint} from './pcb.mjs'
 import {SolidRenderer,buildMesh,camera,heights} from './mesh.mjs'
 
@@ -82,9 +82,9 @@ function sym(c,o,s,selected,on,lit) {
       else if(a==='clock')l([[-2.7,1],[-1.8,1],[-1.8,-1],[0,-1],[0,1],[1.8,1],[1.8,-1],[2.7,-1]])
       else l(Array.from({length:25},(_,i)=>[(i-12)*.22,Math.sin(i*Math.PI/12)*1.2]))
     }else if(a==='led'||a==='diode'){
-      stub(2);if(lit){c.save();c.globalAlpha=lit;glow(c,{x:0,y:0},s*6,'#ff6845');c.restore()}
+      stub(2);if(lit){c.save();c.globalAlpha=lit;glow(c,{x:0,y:0},s*6,lampColor(o,true));c.restore()}
       l([[-2,-2.6],[2,0],[-2,2.6],[-2,-2.6]]);l([[2,-2.6],[2,2.6]])
-      if(a==='led')for(const i of [-1,1]){l([[i,-2.4],[i+1.7,-4.1],[i+.8,-4.1]],lit?'#ffb078':color);l([[i+1.7,-4.1],[i+1.7,-3.2]],color)}
+      if(a==='led')for(const i of [-1,1]){l([[i,-2.4],[i+1.7,-4.1],[i+.8,-4.1]],lit?lampColor(o,true):color);l([[i+1.7,-4.1],[i+1.7,-3.2]],color)}
     }else if(a==='switch'){
       stub(3);dot(-3,0,.49,'#182e40',color);dot(3,0,.49,'#182e40',color)
       l([[-3,0],[on?3:2.3,on?0:-3.15]],on?mint:gold)
@@ -102,9 +102,9 @@ function sym(c,o,s,selected,on,lit) {
   }
 }
 export class CircuitView{
-  constructor(host,{onPick=()=>{},onMove=()=>{},onPoint=()=>{},onHover=()=>{},onZoom=()=>{},onPan=()=>{}}={}){
+  constructor(host,{onLink=null,onPick=()=>{},onMove=()=>{},onPoint=()=>{},onHover=()=>{},onZoom=()=>{},onPan=()=>{}}={}){
     this.host=host
-    this.events={onPick,onMove,onPoint,onHover,onZoom,onPan}
+    this.events={onLink,onPick,onMove,onPoint,onHover,onZoom,onPan}
     const layer=()=>{
       const el=document.createElement('canvas')
       el.style.cssText='position:absolute;inset:0;width:100%;height:100%;pointer-events:none;'
@@ -135,7 +135,8 @@ export class CircuitView{
     this.draw()
   }
   update(project,options={}){
-    this.p=project;Object.assign(this.state,options);this.mesh=null;this.draw()
+    this.p=project;Object.assign(this.state,options);this.mesh=null
+    if(!this.w||!this.h)this.resize();else this.draw()
   }
   fit(){Object.assign(this.state,{dx:0,dy:0,zoom:1,yaw:-.43,pitch:.83});this.draw();this.events.onZoom(1)}
   zoom(k,pos={x:this.w/2,y:this.h/2}){
@@ -148,13 +149,16 @@ export class CircuitView{
   context(e){e.preventDefault()}
   wheel(e){e.preventDefault();this.zoom(Math.exp(-e.deltaY*.0014),this.location(e))}
   down(e){
-    if(!this.p||e.target!==this.host)return
+    if(!this.p||!this.mid||e.target!==this.host||this.drag)return
     e.preventDefault();this.host.setPointerCapture(e.pointerId)
     const q=this.location(e)
-    this.drag={start:q,last:q,target:this.hit(q),forcePan:e.button!==0||e.shiftKey,moved:false,id:e.pointerId}
+    const s=this.state,forcePan=e.button!==0||e.shiftKey
+    const wire=!forcePan&&this.events.onLink&&s.editable&&s.mode!=='3d'&&(!s.tool||['track','connect'].includes(s.tool))
+    const contact=wire?this.nearestPin(q,e.pointerType==='touch'?14:9):null
+    this.drag={start:q,last:q,target:contact||this.hit(q),forcePan,moved:false,id:e.pointerId,contact,mode:s.mode,touch:e.pointerType==='touch'}
   }
   move(e){
-    if(!this.p)return
+    if(!this.p||!this.mid)return
     const pos=this.location(e),s=this.state,d=this.drag
     if(!d){
       const hit=this.hit(pos)
@@ -168,19 +172,28 @@ export class CircuitView{
     if(dist(pos,d.start)>4)d.moved=true
     if(!d.moved)return
     const dx=pos.x-d.last.x,dy=pos.y-d.last.y
-    if(!d.forcePan&&d.target?.type==='part'&&s.editable&&!s.tool){
+    if(d.contact){
+      d.last=pos;d.over=this.nearestPin(pos,d.touch?18:12)
+      this.cursor=pos
+      this.events.onHover(d.over||d.contact,this.world(pos))
+      this.paintOverlay()
+    }else if(!d.forcePan&&d.target?.type==='part'&&s.editable&&!s.tool){
       d.last=pos;d.preview=true;this.paintOverlay()
     }else if(s.mode==='3d'&&!d.forcePan){
       s.yaw+=dx*.009;s.pitch=Math.min(3.1,Math.max(.04,s.pitch+dy*.008));this.draw()
     }else{s.dx+=dx;s.dy+=dy;this.draw();this.events.onPan(s.dx,s.dy)}
     d.last=pos
   }
-  cancelDrag(){this.drag=null;this.paintOverlay()}
+  cancelDrag(e){if(e&&this.drag&&e.pointerId!==this.drag.id)return;this.drag=null;this.paintOverlay()}
   up(e){
     const d=this.drag;if(!d||e.pointerId!==d.id)return
     const pos=this.location(e);this.drag=null;this.paintOverlay()
     if(d.forcePan)return
-    if(d.preview){
+    if(d.contact&&(d.moved||dist(d.start,pos)>4)){
+      if(!this.state.editable||this.state.mode!==d.mode)return
+      const end=this.nearestPin(pos,d.touch?18:12)
+      this.events.onLink(d.contact,end,this.world(pos))
+    }else if(d.preview){
       const a=this.world(d.start),b=this.world(pos),part=this.p.parts.find(v=>v.id===d.target.id)
       if(a&&b&&part)this.events.onMove(part,offset(this.sch?part.sch:part.at,b.x-a.x,b.y-a.y))
     }else if(!d.moved){
@@ -188,7 +201,18 @@ export class CircuitView{
       else this.events.onPoint(this.world(pos))
     }
   }
+  nearestPin(p,tolerance=0){
+    let best=null,min=Infinity
+    for(const t of this.targets){
+      if(t.type!=='pin'||t.mechanical)continue
+      const gap=dist(t.at,p)
+      if(gap<=Math.max(t.radius,tolerance)&&gap<min){min=gap;best=t}
+    }
+    return best
+  }
   hit(p){
+    const pin=this.nearestPin(p)
+    if(pin)return pin
     const d=this.targets
     for(let i=d.length-1;i>=0;i--){
       const t=d[i]
@@ -230,7 +254,8 @@ export class CircuitView{
     this.cam=camera(s.yaw,s.pitch,[this.mid.x,this.mid.y,this.zs.at(-1)/2+1.8],this.scale)
     c.clearRect(0,0,w,h)
     this.solid.style.display=three?'':'none'
-    if(three)this.drawSolid()
+    if(s.empty){this.solid.style.display='none';this.drawGrid()}
+    else if(three)this.drawSolid()
     else{
       if(s.grid&&this.sch)this.drawGrid()
       if(this.sch)this.drawDiagram()
@@ -263,7 +288,7 @@ export class CircuitView{
       const center=this.project(part.at,base+sign*({led:5,source:4,capacitor:5,switch:3.4}[part.kind]||2))
       this.targets.push({id:part.id,type:'part',at:center,radius:Math.max(10,scale*4.4)})
       const light=emission(part,s.solution)
-      if(light>0){c.save();c.globalAlpha=light;glow(c,center,Math.min(60,scale*4.7),'#ff6133');c.restore()}
+      if(light>0){c.save();c.globalAlpha=light;glow(c,center,Math.min(60,scale*4.7),lampColor(part,true));c.restore()}
       if(s.labels&&scale>2&&(part.id===s.selected||p.parts.length<=40||scale>12||part.pins.length>8)){
         const at=offset(center,0,-Math.min(48,scale*4.4)-10)
         line(c,[offset(center,0,-3),offset(at,0,9)],'#a5c9cb9c')
@@ -319,6 +344,7 @@ export class CircuitView{
         for(let i=1;i<pts.length;i++)this.targets.push({type:'net',id:net,net,at:pts[i-1],b:pts[i],radius:4})
       }
       for(const w of explicit)connect(refs.get(w.from),refs.get(w.to),w.points,w.named)
+      if(s.drawingWires)continue
       if(!explicit.length&&pins.length===3&&pins[0].at.y===pins[1].at.y){
         const [a,b,branch]=pins
         const y=this.world(a.at).y
@@ -361,7 +387,7 @@ export class CircuitView{
     for(const d of refs.values()){
       const color=d.pin.nc?slate:!d.pin.net?'#ed887a':d.pin.net===s.net?gold:mint
       circle(c,d.at,Math.min(5,Math.max(2.1,k*.43)),color,'#102739',1)
-      this.targets.push({type:'pin',id:d.part.id,ref:d.ref,net:d.pin.net,at:d.at,radius:8})
+      this.targets.push({type:'pin',id:d.part.id,ref:d.ref,net:d.pin.net,mechanical:d.pin.mechanical,at:d.at,radius:8})
     }
     if(s.labels&&k>2.6)for(const [name,pins] of nets){
       if(name!==s.net&&/(^|\/)N\$\d+$/.test(name))continue
@@ -398,11 +424,13 @@ export class CircuitView{
   }
   animate(tape,n,signal){
     const step=tape.steps[n],effects=effectsFor(tape,n,this.sch,this.state.hidden)
-    const final=tape.states[step.hash],before=tape.states[tape.steps[n-1]?.hash]
     const moving=['move','place','rotate','remove','layout','flip'].includes(step.command.op)
-    if(moving)for(const effect of effects){
+    if(moving){
+     const final=projectAt(tape,n),before=n?projectAt(tape,n-1):null
+     for(const effect of effects){
       const part=final.parts.find(c=>c.id===effect.id)||before?.parts.find(c=>c.id===effect.id)
       if(part)effect.part=part
+     }
     }
     if(signal?.aborted||!effects.length||matchMedia('(prefers-reduced-motion: reduce)').matches)return Promise.resolve()
     const key=++this.serial
@@ -436,6 +464,22 @@ export class CircuitView{
         c.setLineDash([5,4]);line(c,[path.at(-1),this.cursor],mint,1.6);c.setLineDash([])
         circle(c,this.cursor,5,null,mint,1.5)
       }
+    }
+    if(this.drag?.contact&&this.drag.moved){
+      const {contact,over,last}=this.drag
+      const a=contact.at,b=over?.at||last,dx=b.x-a.x,dy=b.y-a.y
+      const m=Math.min(Math.abs(dx),Math.abs(dy))
+      const bend=this.sch?{x:b.x,y:a.y}:{x:a.x+Math.sign(dx)*m,y:a.y+Math.sign(dy)*m}
+      const conflict=over&&contact.net&&over.net&&contact.net!==over.net
+      const color=conflict?'#ff755c':over?gold:mint
+      line(c,[a,bend,b],'#0c1c28b0',5)
+      line(c,[a,bend,b],color,2.3)
+      circle(c,a,6,'#101820',color,2);circle(c,b,over?10:5,'#10182055',color,2)
+      const label=conflict?'网络不同':contact.ref+(over?' → '+over.ref:'')
+      const w=c.measureText(label).width+26
+      const tip={x:Math.min(this.w-w/2-5,Math.max(w/2+5,b.x)),y:b.y>44?b.y-28:b.y+28}
+      rect(c,tip.x-w/2,tip.y-12,w,24,3,'#112637eb',color)
+      text(c,tip,label,color,12,'center',true)
     }
     if(this.drag?.preview){
       const {start,last,target}=this.drag

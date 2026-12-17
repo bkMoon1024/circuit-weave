@@ -11,11 +11,13 @@ import (
 // Tape retains one immutable snapshot per distinct design. Step 0 is the
 // starting state. Viewing any step does not execute a model or a command.
 type Tape struct {
+	Build   *Construction      `json:"build,omitempty"`
 	Version int                `json:"version"`
 	States  map[string]Project `json:"states"`
 	Steps   []Step             `json:"steps"`
 }
 type Step struct {
+	Stage    string    `json:"stage,omitempty"`
 	Analysis *Analysis `json:"analysis,omitempty"`
 	Number   int       `json:"number"`
 	Revision int       `json:"revision"`
@@ -39,6 +41,13 @@ func Start(p Project) Tape {
 func (t Tape) At(i int) (Project, error) {
 	if i < 0 || i >= len(t.Steps) {
 		return Project{}, errors.New("step out of range")
+	}
+	if t.Build != nil {
+		p, err := t.assemble(i)
+		if err != nil || p.Hash() != t.Steps[i].Hash {
+			return Project{}, errors.New("inconsistent construction state")
+		}
+		return p.Clone(), nil
 	}
 	p, ok := t.States[t.Steps[i].Hash]
 	if !ok {
@@ -85,6 +94,11 @@ func (t Tape) Verify() error {
 	if t.Version != Version || len(t.Steps) == 0 || len(t.States) == 0 {
 		return errors.New("invalid tape header")
 	}
+	if t.Build != nil {
+		if err := t.verifyBuild(); err != nil {
+			return err
+		}
+	}
 	for h, p := range t.States {
 		if h == "" || p.Hash() != h || p.Validate() != nil {
 			return fmt.Errorf("invalid state %s", h)
@@ -100,7 +114,7 @@ func (t Tape) Verify() error {
 		if !s.Command.validTasks() {
 			return fmt.Errorf("step %d: invalid plan", i)
 		}
-		if _, ok := t.States[s.Hash]; !ok || s.Number != i || s.Revision < 0 || s.Command.Op == "" || s.Actor == "" || !slices.Contains([]string{"ok", "rejected", "failed", "cancelled"}, s.Status) {
+		if _, ok := t.States[s.Hash]; (!ok && t.Build == nil) || s.Number != i || s.Revision < 0 || s.Command.Op == "" || s.Actor == "" || !slices.Contains([]string{"ok", "rejected", "failed", "cancelled"}, s.Status) {
 			return fmt.Errorf("step %d: broken index", i)
 		}
 		if i == 0 {
@@ -149,6 +163,9 @@ func (t Tape) CanUndo(actor string) bool {
 	return len(a) > 0 && t.Steps[a[len(a)-1]].Actor == actor
 }
 func (t *Tape) Record(actor, text string, c Command, in *Stimulus) error {
+	if t.Build != nil {
+		return errors.New("read-only construction: start a new tape from the selected state")
+	}
 	if !c.validTasks() {
 		return errors.New("invalid task list")
 	}
@@ -175,6 +192,13 @@ func (t *Tape) Record(actor, text string, c Command, in *Stimulus) error {
 	var err error
 	switch c.Op {
 	case "note", "ask", "reply", "takeover", "handoff", "pause", "resume", "cancel", "submit", "plan", "feedback", "finish", "select":
+	case "clear":
+		if actor != "student" && actor != "teacher" {
+			err = errors.New("清空需由本人确认")
+			break
+		}
+		next = p.Blank()
+		step.Detail = fmt.Sprintf("已清空 %d 个器件、%d 个网络、%d 条走线、%d 个过孔和 %d 个铜区。板框与层叠已恢复默认。", len(p.Parts), len(p.Nets()), len(p.Tracks), len(p.Vias), len(p.Zones))
 	case "check":
 		r := Check(p)
 		step.Report = &r
@@ -222,8 +246,27 @@ func (t *Tape) Record(actor, text string, c Command, in *Stimulus) error {
 			pos--
 		}
 		next, err = t.At(pos)
+		if err == nil && t.Steps[step.Related].Command.Op == "clear" {
+			step.Command.Label = "clear"
+			if c.Op == "undo" {
+				for i := pos; i >= 0 && t.Steps[i].Revision == t.Steps[pos].Revision; i-- {
+					saved := t.Steps[i]
+					if saved.Stimulus != nil && saved.Solution != nil && saved.Status == "ok" {
+						step.Stimulus = saved.Stimulus
+						break
+					}
+				}
+			}
+		}
 	default:
 		next, err = Apply(p, c)
+		if err == nil && c.Op == "track" && c.From != "" && len(next.Tracks) > len(p.Tracks) {
+			tr := next.Tracks[len(next.Tracks)-1]
+			step.Command.ID = tr.ID
+			step.Command.Net = tr.Net
+			step.Command.Width = tr.Width
+			step.Command.Points = slices.Clone(tr.Points)
+		}
 	}
 	if err != nil {
 		step.Status = "rejected"
@@ -237,6 +280,9 @@ func (t *Tape) Record(actor, text string, c Command, in *Stimulus) error {
 	return err
 }
 func (t Tape) Prefix(i int) (Tape, error) {
+	if t.Build != nil {
+		return Tape{}, errors.New("use At to copy a construction step")
+	}
 	if _, err := t.At(i); err != nil {
 		return Tape{}, err
 	}

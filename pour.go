@@ -56,8 +56,14 @@ func (p Project) validateFills() error {
 	}
 	return nil
 }
-func (p *Project) refill() error {
+func (p *Project) clearFills() {
 	p.Fills = nil
+	for i := range p.Zones {
+		p.Zones[i].Poured = nil
+	}
+}
+func (p *Project) refill() error {
+	p.clearFills()
 	existing := p.copper()
 	var work float64
 	for _, z := range p.Zones {

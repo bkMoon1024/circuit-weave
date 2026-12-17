@@ -42,6 +42,13 @@
 .cw-counter,.cw-zoom,.cw-muted,.cw-layers{font-size:13px;color:var(--cw-soft)}
 .cw-index-tools{padding:7px 9px}
 .cw-index-tools select{width:100%;font-size:14px}
+.cw-chapters{padding:9px;border-bottom:1px solid var(--cw-edge)}
+.cw-chapters select{width:100%;font-weight:600;font-size:14px}
+.cw-chapters>div{display:flex;gap:6px;margin-top:7px}
+.cw-chapters button{flex:1;font-size:13px}
+.cw-stage{background:#edf3f7;padding:8px 10px 6px;font-size:13px;color:#3d6074;margin:0}
+.cw-chapters:not([hidden])+.cw-steps .cw-item{grid-template-columns:32px minmax(0,1fr);align-items:center;line-height:1.45}
+.cw-blank::after{content:'空白工程';position:absolute;inset:0;display:grid;place-items:center;color:#92a7b7;font-size:15px;letter-spacing:2px;pointer-events:none}
 .cw-steps,.cw-body{overflow:auto;scrollbar-width:thin;scrollbar-color:#cedce2 transparent;overscroll-behavior:contain}
 .cw-steps{position:relative;flex:1;padding:0 0 6px}
 .cw-steps .cw-item{text-align:left;display:grid;grid-template-columns:27px 1fr;align-items:start;gap:6px;justify-content:stretch;width:100%;white-space:normal;padding:7px 8px;border:0;border-radius:0;overflow-wrap:anywhere;font-size:13px}

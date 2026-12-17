@@ -1,4 +1,4 @@
-import {Playback,frame,IndexedFrames,taskProgress} from './playback.mjs'
+import {Playback,frame,IndexedFrames,taskProgress,checkConstruction} from './playback.mjs'
 import {CircuitView} from './view.mjs'
 import {copperColor,boardStyles} from './pcb.mjs'
 
@@ -122,6 +122,7 @@ function readingLabel(solution){
 }
 function meterBranch(solution){
  const currents=Object.entries(solution.current)
+ if(solution.focusCurrent&&Number.isFinite(solution.current[solution.focusCurrent]))return [solution.focusCurrent,solution.current[solution.focusCurrent]]
  return currents.find(([k])=>solution.probe==='LED'+k.slice(1)&&k.startsWith('D'))||currents.find(([k])=>k.startsWith('D'))||currents.find(([k])=>k.startsWith('R'))||currents[0]
 }
 export function readout(solution) {
@@ -134,6 +135,7 @@ export function readout(solution) {
 }
 export function review(host,cases,options={}){
  if(!cases?.length)throw new Error('没有可用的案例')
+ for(const c of cases)checkConstruction(c.tape)
  const doc=new AbortController(),$=s=>host.querySelector(s),all=s=>host.querySelectorAll(s)
  host.classList.add('cw-review')
  host.innerHTML=`<div class="cw-top">
@@ -144,6 +146,7 @@ export function review(host,cases,options={}){
  <div class="cw-work">
  <aside class="cw-index"><div class="cw-bar"><b>${glyph('history')}操作步骤</b><span class="cw-counter"></span></div>
  <div class="cw-index-tools"><select aria-label="筛选步骤"><option value="">全部步骤</option><option value="errors">错误与回退</option><option value="simulate">仿真测量</option><option value="student">学生操作</option><option value="agent">Agent 操作</option></select></div>
+ <div class="cw-chapters" hidden><select data-chapter aria-label="跳转章节"></select><div><button data-action="first">从头查看</button><button data-action="last">查看成品</button></div></div>
  <div class="cw-steps"></div></aside>
  <main class="cw-main">
  <div class="cw-bar"><div class="cw-modes">${[['sch','原理图'],['pcb','PCB 2D'],['3d','3D']].map(([k,label])=>`<button data-mode="${k}">${glyph(k==='3d'?'box':k==='sch'?'sch':'board')}${label}</button>`).join('')}</div>
@@ -158,6 +161,7 @@ export function review(host,cases,options={}){
  </div>
  <div class="cw-footnote"><div class="cw-flag"></div><div class="cw-caption"></div><div class="cw-scale"></div><span>${esc(options.footnote||'教学模型 · 结果来自已保存的设计步骤，不能作为生产验证。')}</span><span>方向键逐步查看 · 点击目录直接跳转</span></div>`
  let current=0,tape,lesson,player,state,mode=options.mode||'pcb',hidden=new Set(),picked=null,spread=0,showSilk=true,grid=true,sheet='',sample=null
+ let stages=[],manualMode=!!options.lockMode
  const view=new CircuitView($('.cw-screen'),{
    onPick:item=>{picked=item;paint()},
    onPoint:()=>{picked=null;paint()},
@@ -166,9 +170,11 @@ export function review(host,cases,options={}){
  function list(){
   const filter=$('.cw-index-tools select').value
   $('.cw-steps').innerHTML=tape.steps.filter(s=>!filter||(filter==='errors'?(s.status!=='ok'||s.command.op==='undo'):s.command.op===filter||s.actor===filter)).map(s=>
-    `<button data-step="${s.number}" class="cw-item${s.status!=='ok'?' is-error':''}" aria-current="${s.number===player?.target?'step':'false'}"><span>${short(s.number)}</span><span>${esc(s.text)}<small>${esc(actorName[s.actor]||s.actor)} · v${s.revision}</small></span></button>`).join('')||'<p class="cw-muted">没有符合条件的步骤</p>'
+    (s.stage&&s.stage!==tape.steps[s.number-1]?.stage?' <h3 class="cw-stage">'+esc(s.stage)+'</h3>':'')+
+    `<button data-step="${s.number}" class="cw-item${s.status!=='ok'?' is-error':''}" aria-current="${s.number===player?.target?'step':'false'}"><span>${short(s.number)}</span><span>${esc(s.text)}${tape.build?'':'<small>'+esc(actorName[s.actor]||s.actor)+' · v'+s.revision+'</small>'}</span></button>`).join('')||'<p class="cw-muted">没有符合条件的步骤</p>'
  }
  function showSelection(n){
+  if(stages.length)$('[data-chapter]').value=String(stages.findLast(s=>s.number<=n)?.number??0)
   $('.cw-counter').textContent=n+' / '+(tape.steps.length-1)
   $('.cw-jump input').value=n
   $('[data-action="back"]').disabled=n===0
@@ -191,7 +197,10 @@ export function review(host,cases,options={}){
   const reading=sample!=null&&solution?.wave?.[sample]?readSample(solution,sample):solution
   const selected=picked?.id||cmd.id||cmd.part?.id
   const net=picked?.net||(!picked&&cmd.net)||''
-  view.update(p,{mode,sheet,selected:pure&&!picked?null:selected,net,hidden,explode:spread,solution:reading,stimulus:measurement?.stimulus,report,labels:!(pure&&mode==='3d'),parts:showSilk,grid:!pure&&grid,air:!pure})
+  const blank=!!tape.build&&step.number===0
+  const drawingWires=!!tape.build&&step.number<Math.max(0,...tape.build.wires)
+  view.update(p,{mode,sheet,empty:blank,drawingWires,selected:pure&&!picked?null:selected,net,hidden,explode:spread,solution:reading,stimulus:measurement?.stimulus,report,labels:!(pure&&mode==='3d'),parts:showSilk,grid:!pure&&grid,air:!pure&&!tape.build})
+  $('.cw-space').classList.toggle('cw-blank',blank)
   for(const b of all('[data-mode]'))b.setAttribute('aria-pressed',String(b.dataset.mode===mode))
   $('.cw-flag').innerHTML='<i></i>'+({sch:'原理图',pcb:'PCB', '3d':'3D 模型'})[mode]+'  /  '+p.parts.length+' 个器件'
   $('.cw-caption').textContent=mode==='3d'?'拖动旋转 · 滚轮缩放':'拖动画布 · 选择器件或网络'
@@ -208,7 +217,11 @@ export function review(host,cases,options={}){
   const part=p.parts.find(a=>a.id===selected)
   let panel=`<div class="cw-detail"><small>步骤 ${short(step.number)} · ${esc(actorName[step.actor]||step.actor)}</small><h2>${esc(step.text)}</h2>
     ${step.detail?'<p>'+(step.solution?.wave?.length?'末次采样 · ':'')+esc(step.detail)+'</p>':''}${step.related?'<button class="cw-link" data-go="'+step.related+'">回看第 '+step.related+' 步</button>':''}</div>`
-  if(picked&&part)panel+=`<section><h3>${esc(part.id)} · ${esc(part.label)}</h3><p>${esc(part.footprint)}</p><div class="cw-pinlist">${part.pins.map(q=>`<button data-net="${esc(q.net)}"><span>${esc(q.num)} · ${esc(q.name||'引脚')}</span><b>${esc(q.net||(q.nc?'不连接':'未连接'))}</b></button>`).join('')}</div></section>`
+  if((picked||tape.build)&&part)panel+=`<section><h3>${esc(part.id)} · ${esc(part.name||part.label)}</h3><p>${part.name?esc(part.label)+' · ':''}${esc(part.footprint)}</p><div class="cw-pinlist">${part.pins.map(q=>`<button data-net="${esc(q.net)}"><span>${esc(q.num)} · ${esc(q.name||'引脚')}</span><b>${esc(q.net||(q.nc?'不连接':'未连接'))}</b></button>`).join('')}</div></section>`
+  if(tape.build&&net&&!part){
+    const refs=p.parts.flatMap(c=>c.pins.filter(pin=>pin.net===net).map(pin=>[c,pin]))
+    panel+=`<section><h3>${esc(net)}</h3><div class="cw-pinlist">${refs.map(([c,pin])=>`<button data-part-ref="${esc(c.id)}"><span>${esc(c.id)}.${esc(pin.num)}</span><b>${esc(c.name||c.label)}</b></button>`).join('')}</div></section>`
+  }
   if(solution)panel+=`<section><h3>仿真读数</h3>${readout(solution)}${solution.wave?.length?'<button data-action="csv">导出波形 CSV</button>':''}</section>`
   if(report)panel+=`<section><h3>设计检查</h3><div class="cw-facts"><p>网络 <b>${report.nets}</b></p><p>过孔 <b>${report.vias}</b></p><p>未布通 <b>${report.unrouted}</b></p><p>错误 <b>${report.errors}</b></p></div>
    ${report.issues.slice(0,6).map(i=>`<p class="cw-alert">${esc(i.object)} · ${esc(i.message)}</p>`).join('')}</section>`
@@ -239,6 +252,10 @@ export function review(host,cases,options={}){
   $('h1').textContent=lesson.title;$('h1').title=lesson.goal
   document.title=lesson.title+' · '+(options.brand||'Circuit Weave')
   $('.cw-index-tools select').value=''
+  stages=tape.steps.filter((s,i)=>s.stage&&s.stage!==tape.steps[i-1]?.stage)
+  $('.cw-index-tools').hidden=!!tape.build
+  $('.cw-chapters').hidden=!stages.length
+  $('[data-chapter]').innerHTML=stages.map((s,i)=>'<option value="'+s.number+'">'+short(i+1)+' · '+esc(s.stage)+'</option>').join('')
   $('.cw-jump input').max=tape.steps.length-1
   const reader=options.readStep?new IndexedFrames(tape,options.readStep):null
   player=new Playback({
@@ -255,7 +272,16 @@ export function review(host,cases,options={}){
       }
       return v
     },
-    show:(n,v)=>{if(view.p&&v.project.layers.length!==view.p.layers.length)hidden.clear();state=v;picked=null;sample=null;$('.cw-screen').style.visibility='';paint()},
+    show:(n,v)=>{
+      if(view.p&&v.project.layers.length!==view.p.layers.length)hidden.clear()
+      if(tape.build&&!manualMode){
+        const next=v.step.command.view==='sch'?'sch':'pcb'
+        if(next!==mode){view.clear();mode=next;view.fit()}
+        const from=v.step.command.from?.split('.')[0]
+        sheet=mode==='sch'&&from?v.project.parts.find(p=>p.id===from)?.sheet||'':''
+      }
+      state=v;picked=null;sample=null;$('.cw-screen').style.visibility='';paint()
+    },
     clear:()=>{reader?.cancel();view.clear()},select:showSelection,
     animate:async(n,signal)=>{
       const pair=reader?(await reader.load(n)).tape:tape
@@ -272,7 +298,9 @@ export function review(host,cases,options={}){
   const d=b.dataset
   if(d.case!=null)choose(+d.case)
   if(d.step!=null||d.go!=null)player.jump(+(d.step??d.go))
-  if(d.mode){view.clear();mode=d.mode;view.fit();paint()}
+  if(d.mode){manualMode=true;view.clear();mode=d.mode;view.fit();paint()}
+  if(d.action==='first'||d.action==='last'){manualMode=!!options.lockMode;sheet='';hidden.clear();view.fit();player.jump(d.action==='first'?0:tape.steps.length-1)}
+  if(d.partRef){picked={id:d.partRef};paint()}
   if(d.panel){
     const hiddenPanel=host.classList.toggle('hide-'+d.panel)
     b.setAttribute('aria-pressed',String(!hiddenPanel))
@@ -291,6 +319,7 @@ export function review(host,cases,options={}){
  })
  listen($('.cw-jump'),'submit',e=>{e.preventDefault();player.jump($('.cw-jump input').valueAsNumber)})
  listen($('.cw-index-tools select'),'change',list)
+ listen($('[data-chapter]'),'change',e=>{sheet='';manualMode=false;hidden.clear();view.fit();player.jump(Number(e.target.value))})
  listen($('.cw-body'),'input',e=>{
   if(state?.measurement?.solution&&e.target.hasAttribute('data-sample')){
    sample=e.target.valueAsNumber

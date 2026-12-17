@@ -271,7 +271,7 @@ func (d *Document) readEasy(j easySource, board bool) error {
 				if cmd == "SOLIDREGION" && a.at(4) != "solid" {
 					return errors.New("不支持的实心区域类型")
 				}
-				p.Zones = append(p.Zones, Zone{p.NextID("Z"), a.at(i + 1), l, pts, false})
+				p.Zones = append(p.Zones, Zone{ID: p.NextID("Z"), Net: a.at(i + 1), Layer: l, Points: pts})
 				d.warn("已保存铜区轮廓，填充和热焊盘需在源工具重算")
 			default:
 				d.warn("未导入 PCB 图元 " + cmd)

@@ -113,9 +113,113 @@ export function taskProgress(steps,n){
  return {state,items}
 }
 
+export function projectAt(tape,n){
+ const step=tape.steps[n]
+ if(step?.number!==n||!Number.isInteger(n)||n<0)throw new RangeError('步骤不存在')
+ const stored=Object.hasOwn(tape.states,step.hash)?tape.states[step.hash]:undefined
+ if(!tape.build||n===0||n===tape.steps.length-1)return stored
+ const s=tape.build,base=tape.states[tape.steps[0].hash],final=tape.states[tape.steps.at(-1).hash]
+ if(!base||!final)throw new RangeError('缺少起始或完成工程')
+ const part=c=>{
+   if(!c.pins.some(pin=>pin.net&&s.nets[pin.net]>n))return c
+   return {...c,pins:c.pins.map(pin=>{
+     if(!pin.net||s.nets[pin.net]<=n)return pin
+     const item={...pin};delete item.net;return item
+   })}
+ }
+ const p={...final}
+ for(const key of ['outline','layers','rules'])if(s[key]>n)p[key]=base[key]
+ if(s.silk>n)delete p.silk
+ for(const key of ['cutouts','parts','wires','tracks','vias','zones']){
+   if(!final[key])continue
+   p[key]=final[key].filter((_,i)=>s[key][i]<=n)
+ }
+ p.parts=p.parts.map(part)
+ return p
+}
+
+export function checkConstruction(tape){
+ if(!tape.build)return
+ const s=tape.build,steps=tape.steps
+ if(!Array.isArray(steps)||steps.length<4||steps.length>5001||!tape.states||!Object.hasOwn(tape.states,steps[0]?.hash)||!Object.hasOwn(tape.states,steps.at(-1)?.hash))throw new Error('教学步骤目录不完整')
+ const p=tape.states[steps.at(-1).hash],base=tape.states[steps[0].hash]
+ const equalPoint=(a,b)=>a&&b&&a.x===b.x&&a.y===b.y
+ const samePoints=(a=[],b=[])=>a.length===b.length&&a.every((pt,i)=>equalPoint(pt,b[i]))
+ const used=new Set([0]),traces=new Map(),pins=new Map()
+ const inspect=new Set(['inspect','check','simulate'])
+ let done=false
+ for(const [i,x] of steps.entries()){
+  if(x?.number!==i||!x.command?.op||!x.hash||x.revision!==(i?steps[i-1].revision+Number(x.hash!==steps[i-1].hash):0))throw new Error('教学步骤序号或版本不一致')
+  if(inspect.has(x.command.op)){done=true;used.add(i);if(x.hash!==steps.at(-1).hash)throw new Error('验收工程不一致')}
+  else if(done||x.solution||x.report||x.stimulus||x.analysis||!i&&x.command.op!=='start')throw new Error('操作顺序不正确')
+ }
+ if(!p||!base||Object.keys(tape.states).length!==2||!s.nets||[base.parts,base.tracks,base.vias,base.wires,base.zones,base.cutouts,base.silk].some(a=>a?.length))throw new Error('无效的教学起点')
+ const at=(n,op)=>Number.isInteger(n)&&n>0&&n<steps.length&&steps[n].command?.op===op
+ for(const key of ['outline','layers','rules','silk'])if(key!=='silk'||p.silk?.length){
+  if(!at(s[key],key))throw new Error('工程设置步骤无效')
+  used.add(s[key])
+ }
+ const config=steps[s.outline].command
+ if(config.points&&!samePoints(config.points,p.outline))throw new Error('板框与原始坐标不符')
+ for(const [key,n] of Object.entries(s.nets)){
+  if(!key||!at(n,'net')||steps[n].command.net!==key)throw new Error('网络索引不一致')
+  used.add(n)
+ }
+ const nets=new Set()
+ const multi=new Map()
+ for(const [key,op] of Object.entries({parts:'place',wires:'wire',tracks:'track',vias:'via',zones:'zone',cutouts:'cutout'})){
+  const objects=p[key]||[]
+  if(!Array.isArray(s[key])||objects.length!==s[key].length)throw new Error('教学对象数量不一致')
+  objects.forEach((o,i)=>{
+    const n=s[key][i]
+    if(!at(n,o.keepout?'keepout':op))throw new Error('教学对象步骤无效')
+    const c=steps[n].command
+    if(used.has(n)&&!['zones','tracks'].includes(key))throw new Error('对象步骤重复')
+    used.add(n)
+    if(key==='parts'){
+     if(n<=Math.max(s.layers,s.outline,s.rules))throw new Error('器件放置早于板框设置')
+     for(const pin of o.pins){
+      pins.set(o.id+'.'+pin.num,pin.net)
+      if(pin.net)nets.add(pin.net)
+     }
+    }
+    if(key==='cutouts'&&!samePoints(o,c.points))throw new Error('开槽坐标不完整')
+    if(key==='vias'&&((o.start??0)!==(c.start??0)||o.end!==c.end||o.hole!==c.hole||o.width!==c.width))throw new Error('过孔孔径或层对不一致')
+    if((key==='parts'||key==='vias')&&!equalPoint(o.at,c.at))throw new Error('位置与目标对象不一致')
+    if(key==='tracks'){
+     if(o.width!==c.width)throw new Error('线宽与目标走线不一致')
+     if(!traces.has(n))traces.set(n,[])
+     traces.get(n).push(o)
+    }
+    if(key==='zones'){
+     if(!multi.has(n))multi.set(n,[])
+     multi.get(n).push(o)
+     if(c.points&&!samePoints(c.points,o.points))throw new Error('铜区边界不一致')
+    }
+    if(key==='wires'&&(pins.get(o.from)!==c.net||pins.get(o.to)!==c.net||!!o.named!==!!c.named||!samePoints(o.points,c.points)))throw new Error('连线与端点不一致')
+    if((key==='parts'||key==='vias')&&o.id!==c.id)throw new Error('位号与操作不一致')
+    if(key==='parts'&&o.pins.some(pin=>pin.net&&(!at(s.nets[pin.net],'net')||s.nets[pin.net]<=n||steps[s.nets[pin.net]].command.net!==pin.net)))throw new Error('网络步骤与引脚不一致')
+    if(key==='wires'&&(o.from!==c.from||o.to!==c.to||!(s.nets[c.net]<n)))throw new Error('原理图连线步骤无效')
+    if(o.net&&(o.net!==c.net||!(s.nets[o.net]<n)))throw new Error('布线步骤与网络不一致')
+    if(o.layer!=null&&o.layer!==(c.layer??0))throw new Error('布线步骤与铜层不一致')
+  })
+ }
+ if(used.size!==steps.length||nets.size!==Object.keys(s.nets).length)throw new Error('存在未使用的步骤或网络')
+ for(const [n,objects] of multi)if(!objects.some(o=>o.id===steps[n].command.id))throw new Error('铜区编号不一致')
+ for(const [n,routes] of traces){
+  const c=steps[n].command,parts=new Map()
+  const key=(a,b)=>[a.x+','+a.y,b.x+','+b.y].sort().join(';')
+  const edges=(list,fn)=>{if(!Array.isArray(list)||list.length<2)throw new Error('走线缺少折点');for(let i=1;i<list.length;i++)fn(key(list[i-1],list[i]))}
+  if(!routes.some(o=>o.id===c.id&&(equalPoint(c.points?.[0],o.points[0])||equalPoint(c.points?.[0],o.points.at(-1)))))throw new Error('起始走线不一致')
+  for(const t of routes)edges(t.points,k=>parts.set(k,(parts.get(k)||0)+1))
+  edges(c.points,k=>{if(!parts.has(k))throw new Error('走线坐标不一致');if(parts.get(k)===1)parts.delete(k);else parts.set(k,parts.get(k)-1)})
+  if(parts.size)throw new Error('缺少走线段')
+ }
+}
+
 export function frame(tape,n) {
   const step=tape.steps[n]
-  const project=tape.states[step?.hash]
+  const project=projectAt(tape,n)
   if(!project||step?.number!==n)throw new RangeError('此步骤没有可验证的工程状态')
   let measurement=null,report=null
   for(let i=n;i>=0&&tape.steps[i]?.revision===step.revision;i--){
@@ -125,6 +229,11 @@ export function frame(tape,n) {
     if(measurement&&report)break
   }
   return {step,project,report,measurement}
+}
+const lampPalettes={red:['#7b2827','#ff4938'],green:['#194e3e','#21eb94'],amber:['#886123','#ffbd24'],white:['#a8b4b7','#efffff'],blue:['#293e80','#4da3ff']}
+export function lampColor(part,on){
+ const palette=Object.hasOwn(lampPalettes,part.light)?lampPalettes[part.light]:lampPalettes.red
+ return palette[on?1:0]
 }
 export function emission(part,solution){
   if(part.kind!=='led')return 0
@@ -179,6 +288,10 @@ function motionPaths(tape,n,sch,hidden) {
     return {id:k,points:path.filter(Boolean),layer:layer??0}
   }
   const before=find(old,id),after=find(p,id)
+  if(c.op==='net')return [line(c.from,[point(c.from)]),line(c.to,[point(c.to)])]
+  if(c.op==='track'&&tape.build&&c.points?.length)return [line(c.id,c.points,c.layer??0)]
+  if(c.op==='zone'&&tape.build)return p.zones.filter(z=>!find(old,z.id)).map(z=>line(z.id,[...z.points,z.points[0]],z.layer))
+  if(c.op==='outline'||c.op==='cutout')return sch?[]:[line(c.id,[...c.points,c.points[0]])]
   if(c.op==='wire'&&(c.named||!sch))return [line(c.from,[point(c.from)]),line(c.to,[point(c.to)])]
   if(c.op==='connect'||c.op==='wire')return [line(c.from,[point(c.from),...(sch?c.points||[]:[]),point(c.to)])]
   if(['route','layout','schematic','undo','redo','unroute'].includes(c.op)){

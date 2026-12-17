@@ -206,6 +206,9 @@ func (d *Document) kicad(data []byte) error {
 		return errors.New("unknown KiCad document")
 	}
 }
+
+var padCorners = []string{"top_left", "top_right", "bottom_right", "bottom_left"}
+
 func (d *Document) footprint(n *expr, nets map[string]string) (Part, error) {
 	id := n.prop("Reference")
 	if id == "" || strings.Contains(id, "**") {
@@ -217,6 +220,8 @@ func (d *Document) footprint(n *expr, nets map[string]string) (Part, error) {
 		pt = at.point()
 	}
 	c := imported(id, n.prop("CWKind"), n.prop("Value"), n.arg(1), pt)
+	c.Light = n.prop("CWLight")
+	c.Name = n.prop("CWName")
 	c.Bottom = n.get("layer").arg(1) == "B.Cu"
 	c.Angle = at.rot()
 	c.Locked = n.has("locked")
@@ -260,7 +265,30 @@ func (d *Document) footprint(n *expr, nets map[string]string) (Part, error) {
 		}
 		size := pad.get("size").point()
 		pin := Pin{Num: num, Net: label, Offset: pos, Angle: (pad.get("at").rot() - c.Angle) % 360, Width: size.X, Height: size.Y, Name: pad.get("pinfunction").arg(1), Shape: pad.arg(3)}
+		pin.Castellated = pad.get("property").arg(1) == "pad_prop_castellated"
+		if pin.Shape == "custom" && pad.get("options").get("anchor").arg(1) == "rect" {
+			if extra, ok := padExtensions(pad.get("primitives")); ok {
+				pin.Shape = "rect"
+				pin.Extensions = extra
+			}
+		}
+		if pin.Shape == "roundrect" {
+			if ratio := pad.get("chamfer_ratio"); ratio != nil {
+				pin.ChamferRatio = ratio.num(1)
+				for j, corner := range padCorners {
+					if pad.get("chamfer").has(corner) {
+						pin.Chamfer |= 1 << j
+					}
+				}
+			}
+			if rr := pad.get("roundrect_rratio"); rr != nil {
+				pin.RadiusRatio = rr.num(1)
+			}
+		}
 		if hole := pad.get("drill"); hole != nil {
+			if offset := hole.get("offset"); offset != nil {
+				pin.CopperOffset = offset.point()
+			}
 			pin.Hole = hole.num(1)
 			if hole.arg(1) == "oval" {
 				pin.Hole = hole.num(2)
@@ -280,7 +308,7 @@ func (d *Document) footprint(n *expr, nets map[string]string) (Part, error) {
 		if label == "" && num == "MP" {
 			pin.NC = true
 		}
-		if pin.Shape != "circle" && pin.Shape != "rect" && pin.Shape != "oval" {
+		if pin.Shape != "circle" && pin.Shape != "rect" && pin.Shape != "oval" && pin.Shape != "roundrect" {
 			d.warn("异形焊盘使用外接尺寸显示")
 		}
 		if err := c.addPad(pin); err != nil {
@@ -341,6 +369,7 @@ func (d *Document) readBoard(n *expr) error {
 		}
 		return key
 	}
+	sourcePoints := 0
 	var outlines [][]Point
 	var edges []edge
 	for _, n := range n.all("") {
@@ -428,15 +457,33 @@ func (d *Document) readBoard(n *expr) error {
 				if l < 0 {
 					return fmt.Errorf("区域引用未定义的铜层 %s", name)
 				}
-				for _, poly := range n.all("polygon") {
+				polygons := n.all("polygon")
+				for _, poly := range polygons {
 					pts := poly.get("pts").pts()
 					if len(pts) < 3 {
 						return fmt.Errorf("区域 %s 的多边形缺少可用顶点（%d）", n.get("uuid").arg(1), len(pts))
 					}
-					p.Zones = append(p.Zones, Zone{"Z" + strconv.Itoa(len(p.Zones)+1), ref(n), l, pts, n.get("keepout") != nil})
+					zone := Zone{ID: "Z" + strconv.Itoa(len(p.Zones)+1), Net: ref(n), Layer: l, Points: pts, Keepout: n.get("keepout") != nil}
+					if !zone.Keepout && zone.Net != "" && len(polygons) == 1 {
+						for _, fill := range n.all("filled_polygon") {
+							if fill.get("layer").arg(1) != name {
+								continue
+							}
+							path := fill.get("pts").pts()
+							sourcePoints += len(path)
+							if sourcePoints > 200000 || len(path) < 3 {
+								zone.Poured = nil
+								break
+							}
+							zone.Poured = append(zone.Poured, encodeContour(path))
+						}
+					}
+					if len(zone.Poured) == 0 && !zone.Keepout {
+						d.warn("部分铺铜仅保留轮廓和网络，填充需要复核")
+					}
+					p.Zones = append(p.Zones, zone)
 				}
 			}
-			d.warn("仅保留铺铜轮廓和网络，填充需要复核")
 		case "gr_line", "gr_rect", "gr_poly", "gr_arc", "gr_circle":
 			if n.get("layer").arg(1) != "Edge.Cuts" {
 				d.warn("部分非电气图形未导入")
@@ -646,6 +693,8 @@ func (d *Document) readSchPage(root *expr, page *sheetPage) error {
 				continue
 			}
 			c := imported(id, n.prop("CWKind"), n.prop("Value"), n.prop("Footprint"), pt)
+			c.Light = n.prop("CWLight")
+			c.Name = n.prop("CWName")
 			c.SchAngle = at.rot()
 			c.DNP = n.has("dnp")
 			pins := l.all("pin")

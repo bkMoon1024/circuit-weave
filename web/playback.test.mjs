@@ -1,6 +1,39 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {Playback, frame, effectsFor} from './playback.mjs'
+import {Playback, frame, effectsFor, checkConstruction} from './playback.mjs'
+
+test('compact timeline exposes only the features and terminal nets that exist at the requested step',()=>{
+ const base={parts:[],wires:[],zones:[],tracks:[],vias:[],layers:[{},{}],outline:[],rules:{}}
+ const part={id:'R1',at:{x:1,y:2},sch:{x:20,y:3},pins:[{num:'1',net:'IN',offset:{x:0,y:0},symbol:{x:0,y:0}}]}
+ const trace={id:'T1',layer:2,width:.2,net:'IN',points:[{x:2,y:4},{x:3,y:5}]}
+ const target={...base,parts:[part],tracks:[trace],layers:[{},{},{},{}],silk:[{points:[{x:1,y:3}]}]}
+ const ops=['start','outline','layers','rules','place','net','track','silk','inspect']
+ const steps=ops.map((op,i)=>({number:i,revision:Math.min(7,i),hash:String(Math.min(i,7)),command:{op}}))
+ steps[4].command.id='R1';steps[6].command.id='T1';steps[6].command.layer=2
+ const tape={states:{0:base,7:target},build:{outline:1,layers:2,rules:3,parts:[4],tracks:[6],nets:{IN:5},wires:[],zones:[],vias:[],cutouts:[],silk:7},steps}
+ Object.assign(steps[4].command,{at:part.at})
+ Object.assign(steps[5].command,{net:'IN'})
+ Object.assign(steps[6].command,{net:'IN',width:.2,points:trace.points})
+ const raw=JSON.stringify(tape)
+ checkConstruction(tape)
+ for(const mutate of [t=>t.steps[4].command.at.x=11,t=>t.steps[6].command.width=7,t=>t.steps[6].command.points[0].x=99,t=>t.steps[4].number=2,t=>t.build.nets.extra=5,t=>t.build.tracks[0]=4,t=>t.steps[5].command.net='bad',t=>t.steps[7].revision=-1,t=>t.steps[6].command.id='OTHER',t=>t.steps[1].command.op='via']){
+  const invalid=JSON.parse(raw)
+  mutate(invalid)
+  assert.throws(()=>checkConstruction(invalid))
+ }
+ assert.deepEqual(frame(tape,0).project,base)
+ assert.equal(frame(tape,1).project.layers.length,2)
+ assert.equal(frame(tape,2).project.layers.length,4)
+ assert.equal(frame(tape,3).project.parts.length,0)
+ assert.equal(frame(tape,4).project.parts[0].pins[0].net,undefined)
+ assert.equal(frame(tape,5).project.parts[0].pins[0].net,'IN')
+ assert.equal(frame(tape,5).project.tracks.length,0)
+ assert.equal(frame(tape,6).project.silk?.length||0,0)
+ assert.deepEqual(frame(tape,8).project,target)
+ assert.deepEqual(effectsFor(tape,4)[0].points,[part.at])
+ assert.deepEqual(effectsFor(tape,6)[0].points,trace.points)
+ assert.equal(JSON.stringify(tape),raw)
+})
 
 test('task history only exposes work known at the selected step',async()=>{
  const {taskProgress}=await import('./playback.mjs')

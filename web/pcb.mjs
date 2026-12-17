@@ -1,4 +1,4 @@
-import {endpoint} from './playback.mjs'
+import {endpoint,emission,lampColor} from './playback.mjs'
 
 export const boardStyles=Object.freeze({
   background:'#101113',grid:'#393b40',major:'#53565c',outline:'#d446bc',
@@ -162,6 +162,34 @@ function cadRulers(v){
   }
   mark(c,{x:12,y:9},'mm','#c9cbd0',10)
 }
+const sourceContours=new WeakMap()
+function pouredPath(values){
+ let path=sourceContours.get(values)
+ if(path)return path
+ if(!Array.isArray(values)||values.length<6||values.length%2||values.length>400000)throw new Error('铺铜轮廓无效')
+ path=new Path2D()
+ let x=0,y=0
+ for(let i=0;i<values.length;i+=2){
+   x+=values[i];y+=values[i+1]
+   if(!Number.isSafeInteger(x)||!Number.isSafeInteger(y)||Math.abs(x)>1e11||Math.abs(y)>1e11)throw new Error('铺铜坐标超出范围')
+   if(i)path.lineTo(x/1e6,y/1e6);else path.moveTo(x/1e6,y/1e6)
+ }
+ path.closePath()
+ sourceContours.set(values,path)
+ return path
+}
+function chamferedPad(c,w,h,pad){
+ const radius=Math.min(w,h)*(pad.radiusRatio||0),cut=Math.min(w,h)*pad.chamferRatio
+ const x=w/2,y=h/2
+ c.moveTo(-x,0)
+ for(const [i,[a,b,dx,dy,ex,ey]] of [[-x,-y,0,1,1,0],[x,-y,-1,0,0,1],[x,y,0,-1,-1,0],[-x,y,1,0,0,-1]].entries()){
+   if(pad.chamfer&(1<<i)){
+    c.lineTo(a+dx*cut,b+dy*cut)
+    c.lineTo(a+ex*cut,b+ey*cut)
+   }else c.arcTo(a,b,a+ex*x,b+ey*y,radius)
+ }
+ c.closePath()
+}
 export function drawPCB(v){
   const {ctx:c,p,state:s,scale:k,targets}=v,colors=boardStyles
   const project=q=>v.project(q),points=arr=>arr.map(project)
@@ -199,9 +227,16 @@ export function drawPCB(v){
       c.lineWidth=fill.width*k;c.strokeStyle=(fill.net===s.net?colors.selected:col)+'a0';c.stroke()
     }
     for(const z of p.zones||[])if(z.layer===i){
+      if(z.poured?.length){
+        c.save()
+        c.translate(v.ox,v.oy);c.scale(k*(s.flip?-1:1),k);c.translate(-v.mid.x,-v.mid.y)
+        c.fillStyle=z.net===s.net?colors.selected+'6e':col+(s.hidden.size===p.layers.length-1?'65':'16')
+        for(const ring of z.poured)c.fill(pouredPath(ring),'evenodd')
+        c.restore()
+      }
       const a=points(z.points)
       c.setLineDash([6,3]);strokePath(c,a,1.3,z.keepout?'#dc6bb9':col,true);c.setLineDash([])
-      c.fillStyle=z.keepout?'#cf55982c':col+'18';if(!p.fills?.some(f=>f.zone===z.id))c.fill()
+      c.fillStyle=z.keepout?'#cf55982c':col+'18';if(!z.poured?.length&&!p.fills?.some(f=>f.zone===z.id))c.fill()
       targets.push({type:'zone',id:z.id,at:a[0],net:z.net,radius:6})
     }
     for(const t of p.tracks){
@@ -254,6 +289,21 @@ export function drawPCB(v){
       c.scale(s.flip?-1:1,1);c.rotate((part.angle||0)*Math.PI/180);if(part.bottom)c.scale(-1,1)
       if(part.dnp)c.globalAlpha=.44
       const bounds=drawFootprint(c,part,k,active,silkOptions)
+      if(s.solution&&!part.dnp){
+        const light=emission(part,s.solution)
+        if(light>.009){
+          c.save()
+          c.fillStyle=lampColor(part,true)
+          c.shadowColor=c.fillStyle
+          c.shadowBlur=Math.min(18,3*k)*light
+          c.globalAlpha=.4+.6*light
+          c.beginPath();c.arc(0,0,Math.max(1.6,Math.min(12,k*.92)),0,Math.PI*2);c.fill();c.restore()
+        }
+        if(part.kind==='switch'&&s.stimulus?.switches?.[part.id]&&k>1){
+          c.fillStyle='#70e4bb'
+          c.fillRect(-k*1.6,-k*.42,k*3.2,Math.max(1,k*.84))
+        }
+      }
       if(active){
         const w=bounds.w*k,h=bounds.h*k
         c.setLineDash([4,4]);c.strokeStyle='#f2f2ee';c.lineWidth=1;c.strokeRect(-w/2-4,-h/2-4,w+8,h+8)
@@ -277,16 +327,24 @@ export function drawPCB(v){
     const color=accent?colors.selected:pad.hole?colors.through:copperColor(p.layers,i)
     const w=k*pad.width,h=k*pad.height
     if(s.dim&&s.active!==i&&!pad.hole)c.globalAlpha=.19
-    c.save();c.translate(pt.x,pt.y);c.rotate(((pin.part.angle||0)+(pad.angle||0))*Math.PI/180)
+    c.save();c.translate(pt.x,pt.y);if(s.flip)c.scale(-1,1);c.rotate(((pin.part.angle||0)+(pad.angle||0))*Math.PI/180)
+    if(pad.copperOffset)c.translate(k*pad.copperOffset.x,k*pad.copperOffset.y)
     c.fillStyle=color;c.beginPath()
-    if(pad.shape==='rect')c.rect(-w/2,-h/2,w,h)
+    if(pad.chamfer)chamferedPad(c,w,h,pad)
+    else if(pad.shape==='rect')c.rect(-w/2,-h/2,w,h)
+    else if(pad.shape==='roundrect')c.roundRect(-w/2,-h/2,w,h,Math.min(w,h)*(pad.radiusRatio||0))
     else if(pad.shape==='oval')c.roundRect(-w/2,-h/2,w,h,Math.min(w,h)/2)
     else c.ellipse(0,0,w/2,h/2,0,0,Math.PI*2)
     c.fill()
+    for(const extra of pad.extensions||[]){
+      const x=k*extra.center.x,y=k*extra.center.y
+      if(extra.radius){c.beginPath();c.arc(x,y,k*extra.radius,0,Math.PI*2);c.fill()}
+      else c.fillRect(x-k*extra.width/2,y-k*extra.height/2,k*extra.width,k*extra.height)
+    }
     if(accent){c.lineWidth=1.25;c.strokeStyle='#fff';c.stroke()}
     c.restore()
     if(pad.hole&&s.holes!==false){
-      c.save();c.translate(pt.x,pt.y);c.rotate(((pin.part.angle||0)+(pad.angle||0))*Math.PI/180)
+      c.save();c.translate(pt.x,pt.y);if(s.flip)c.scale(-1,1);c.rotate(((pin.part.angle||0)+(pad.angle||0))*Math.PI/180)
       const x=pad.hole*k,y=(pad.slot||pad.hole)*k
       c.fillStyle=colors.hole;c.beginPath();c.roundRect(-x/2,-y/2,x,y,Math.min(x,y)/2);c.fill();c.restore()
     }
@@ -295,7 +353,7 @@ export function drawPCB(v){
       mark(c,pt,pad.num,'#fff',font)
     }
     c.globalAlpha=1
-    targets.push({type:'pin',id:pin.part.id,ref:pin.ref,net:pad.net,at:pt,radius:Math.max(5,Math.min(w,h)*.5)})
+    targets.push({type:'pin',id:pin.part.id,ref:pin.ref,net:pad.net,mechanical:pad.mechanical,side:i,through:!!pad.hole,at:pt,radius:Math.max(5,Math.min(w,h)*.5)})
   }
   for(const {center,x,y,tall,txt,col,size} of labels){
     const hx=.31*size*txt.length,hy=.5*size

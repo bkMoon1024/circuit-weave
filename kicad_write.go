@@ -40,8 +40,10 @@ func footprint(out *bytes.Buffer, c Part, net map[string]int, standalone bool) {
 	if !standalone {
 		write(out, " (uuid %q) (at %s %d)\n", uid("fp/"+c.ID), xy(c.At), -c.Angle)
 	}
-	for i, f := range [][2]string{{"Reference", c.ID}, {"Value", c.Label}, {"CWKind", c.Kind}, {"CWPorts", c.portString()}} {
-
+	for i, f := range [][2]string{{"Reference", c.ID}, {"Value", c.Label}, {"CWKind", c.Kind}, {"CWPorts", c.portString()}, {"CWLight", c.Light}, {"CWName", c.Name}} {
+		if i > 3 && f[1] == "" {
+			continue
+		}
 		l, hide := layer+".SilkS", ""
 		if i > 0 {
 			l = layer + ".Fab"
@@ -83,18 +85,54 @@ func footprint(out *bytes.Buffer, c Part, net map[string]int, standalone bool) {
 				drill = "(drill oval " + fnum(pin.Hole) + " " + fnum(pin.Slot) + ")"
 			}
 		}
+		if pin.CopperOffset != (Point{}) {
+			drill = strings.TrimSuffix(drill, ")") + " (offset " + xy(pin.CopperOffset) + "))"
+		}
 		shape := pin.Shape
-		if shape != "rect" && shape != "oval" {
+		if shape != "rect" && shape != "oval" && shape != "roundrect" {
 			shape = "circle"
 			if pin.Width != pin.Height {
 				shape = "oval"
 			}
+		}
+		if len(pin.Extensions) > 0 {
+			shape = "custom"
 		}
 		pos := pin.Offset
 		if c.Bottom {
 			pos.X = -pos.X
 		}
 		write(out, " (pad %q %s %s (at %s %d) (size %s %s) %s (layers %s)", pin.Num, typ, shape, xy(pos), -c.Angle-pin.Angle, fnum(pin.Width), fnum(pin.Height), drill, layers)
+		if len(pin.Extensions) > 0 {
+			write(out, " (options (clearance outline) (anchor rect)) (primitives")
+			for _, v := range pin.Extensions {
+				if v.Radius > 0 {
+					write(out, " (gr_circle (center %s) (end %s) (width 0) (fill yes))", xy(v.Center), xy(v.Center.Add(Point{X: v.Radius})))
+					continue
+				}
+				write(out, " (gr_poly (pts")
+				for _, q := range Rect(v.Center.X-v.Width/2, v.Center.Y-v.Height/2, v.Width, v.Height) {
+					write(out, " (xy %s)", xy(q))
+				}
+				write(out, ") (width 0) (fill yes))")
+			}
+			write(out, ")")
+		}
+		if shape == "roundrect" {
+			write(out, " (roundrect_rratio %s)", fnum(pin.RadiusRatio))
+			if pin.Chamfer != 0 {
+				write(out, " (chamfer_ratio %s) (chamfer", fnum(pin.ChamferRatio))
+				for j, name := range padCorners {
+					if pin.Chamfer&(1<<j) != 0 {
+						write(out, " %s", name)
+					}
+				}
+				write(out, ")")
+			}
+		}
+		if pin.Castellated {
+			write(out, " (property pad_prop_castellated)")
+		}
 		if !standalone && pin.Net != "" {
 			write(out, " (net %d %q)", net[pin.Net], pin.Net)
 		}
@@ -200,7 +238,15 @@ func writeBoard(p Project) ([]byte, error) {
 		for _, pt := range z.Points {
 			w(" (xy %s)", xy(pt))
 		}
-		w(")))\n")
+		w("))")
+		for _, values := range z.Poured {
+			w(" (filled_polygon (layer %q) (pts", layers[z.Layer])
+			for _, pt := range decodeContour(values) {
+				w(" (xy %s)", xy(pt))
+			}
+			w("))")
+		}
+		w(")\n")
 	}
 	w(")\n")
 	return out.Bytes(), nil
@@ -213,8 +259,10 @@ func libSymbol(out *bytes.Buffer, c Part, standalone bool) {
 	}
 	w := func(f string, a ...any) { write(out, f, a...) }
 	w(" (symbol %q (pin_names (offset 0.5)) (in_bom yes) (on_board yes)\n", lib)
-	for i, k := range [][2]string{{"Reference", c.ID}, {"Value", c.Label}, {"Footprint", c.Footprint}, {"CWKind", c.Kind}, {"CWPorts", c.portString()}} {
-
+	for i, k := range [][2]string{{"Reference", c.ID}, {"Value", c.Label}, {"Footprint", c.Footprint}, {"CWKind", c.Kind}, {"CWPorts", c.portString()}, {"CWLight", c.Light}, {"CWName", c.Name}} {
+		if i > 4 && k[1] == "" {
+			continue
+		}
 		hide := ""
 		if i > 0 {
 			hide = "(hide yes)"
@@ -284,8 +332,10 @@ func writeSch(p Project, lines []diagramLine) ([]byte, error) {
 			return nil, fmt.Errorf("%s: schematic angles must be multiples of 90°", c.ID)
 		}
 		w(" (symbol (lib_id %q) (at %s %d) (unit 1) (in_bom yes) (on_board yes) (dnp %s) (uuid %q)\n", "CW:CW_"+singleName(c.ID), xy(c.Sch), (360-c.SchAngle%360)%360, map[bool]string{true: "yes", false: "no"}[c.DNP], uid("sym/"+c.ID))
-		for i, k := range [][2]string{{"Reference", c.ID}, {"Value", c.Label}, {"Footprint", c.Footprint}, {"CWKind", c.Kind}, {"CWPorts", c.portString()}} {
-
+		for i, k := range [][2]string{{"Reference", c.ID}, {"Value", c.Label}, {"Footprint", c.Footprint}, {"CWKind", c.Kind}, {"CWPorts", c.portString()}, {"CWLight", c.Light}, {"CWName", c.Name}} {
+			if i > 4 && k[1] == "" {
+				continue
+			}
 			hide := ""
 			if i >= 2 {
 				hide = "(hide yes)"
